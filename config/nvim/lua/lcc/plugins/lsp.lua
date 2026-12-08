@@ -269,13 +269,79 @@ vim.api.nvim_create_autocmd("LspAttach", {
         local opts = { buffer = args.buf }
         vim.keymap.set("n", "gd", vim.lsp.buf.definition, opts)
         vim.keymap.set("n", "gr", vim.lsp.buf.references, opts)
-        vim.keymap.set("n", "<leader>nd", function()
-            vim.diagnostic.jump({ count = 1 })
-        end, opts)
+        vim.keymap.set(
+            "n",
+            "<leader>dn",
+            function()
+                vim.diagnostic.jump({ count = 1 })
+            end,
+            vim.tbl_extend("force", opts, {
+                desc = "Diagnostic: next",
+            })
+        )
 
-        vim.keymap.set("n", "<leader>pd", function()
-            vim.diagnostic.jump({ count = -1 })
-        end, opts)
+        vim.keymap.set(
+            "n",
+            "<leader>dp",
+            function()
+                vim.diagnostic.jump({ count = -1 })
+            end,
+            vim.tbl_extend("force", opts, {
+                desc = "Diagnostic: previous",
+            })
+        )
+
+        vim.keymap.set(
+            "n",
+            "<leader>da",
+            function()
+                vim.print(vim.diagnostic.get(0))
+            end,
+            vim.tbl_extend("force", opts, {
+                desc = "Diagnostic: show all",
+            })
+        )
+
+        vim.keymap.set(
+            "n",
+            "<leader>dc",
+            function()
+                vim.print(vim.diagnostic.get(0, {
+                    lnum = vim.fn.line(".") - 1,
+                }))
+            end,
+            vim.tbl_extend("force", opts, {
+                desc = "Diagnostic: show current line",
+            })
+        )
+
+        vim.keymap.set(
+            "n",
+            "<leader>dA",
+            function()
+                local text = vim.inspect(vim.diagnostic.get(0))
+                vim.fn.setreg("+", text)
+                vim.notify("Diagnostics copied to clipboard")
+            end,
+            vim.tbl_extend("force", opts, {
+                desc = "Diagnostic: copy all to clipboard",
+            })
+        )
+
+        vim.keymap.set(
+            "n",
+            "<leader>dC",
+            function()
+                local text = vim.inspect(vim.diagnostic.get(0, {
+                    lnum = vim.fn.line(".") - 1,
+                }))
+                vim.fn.setreg("+", text)
+                vim.notify("Current-line diagnostics copied to clipboard")
+            end,
+            vim.tbl_extend("force", opts, {
+                desc = "Diagnostic: copy current line to clipboard",
+            })
+        )
 
         vim.keymap.set("n", "K", vim.lsp.buf.hover, opts)
 

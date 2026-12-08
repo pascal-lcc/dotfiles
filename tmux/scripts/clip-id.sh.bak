@@ -1,0 +1,87 @@
+#!/bin/sh
+set -eu
+
+LOCK_NAME="clip-id"
+LOCKED=0
+
+cleanup() {
+    rc=$?
+    trap - 0
+    if [ "$LOCKED" -eq 1 ]; then
+        tmux wait-for -U "$LOCK_NAME" || :
+    fi
+    exit "$rc"
+}
+trap cleanup 0
+trap 'exit 1' HUP INT TERM
+
+tmux wait-for -L "$LOCK_NAME"
+LOCKED=1
+
+token=$(tmux show-option -gqv @clip_server_token)
+if [ -z "$token" ]; then
+    token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+    if [ -z "$token" ]; then
+        echo "token-generation-failed" >&2
+        exit 1
+    fi
+    tmux set-option -gq @clip_server_token "$token"
+fi
+
+if [ "${#token}" -ne 32 ]; then
+    echo "invalid-token" >&2
+    exit 1
+fi
+case "$token" in
+    *[!0123456789abcdef]*)
+        echo "invalid-token" >&2
+        exit 1
+        ;;
+esac
+
+serial=$(tmux show-option -gqv @clip_serial)
+serial=${serial:-0}
+case "$serial" in
+    *[!0-9]*)
+        echo "invalid-serial" >&2
+        exit 1
+        ;;
+esac
+
+while [ "${serial#0}" != "$serial" ]; do
+    serial=${serial#0}
+done
+serial=${serial:-0}
+
+n=$serial
+result=
+carry=1
+while [ -n "$n" ]; do
+    digit=${n%"${n#?}"}
+    n=${n#?}
+    if [ "$carry" -eq 1 ]; then
+        digit=$((digit + 1))
+        if [ "$digit" -eq 10 ]; then
+            digit=0
+        else
+            carry=0
+        fi
+    fi
+    result=$digit$result
+done
+if [ "$carry" -eq 1 ]; then
+    result=1$result
+fi
+
+serial=$result
+tmux set-option -gq @clip_serial "$serial"
+
+tmux wait-for -U "$LOCK_NAME"
+LOCKED=0
+
+output=$serial
+while [ "${#output}" -lt 6 ]; do
+    output=0$output
+done
+
+printf '%s-%s\n' "$token" "$output"

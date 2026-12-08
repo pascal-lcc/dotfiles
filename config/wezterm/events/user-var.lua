@@ -1,4 +1,6 @@
 local wezterm = require("wezterm")
+local clip_receiver = require("events.recv_data")
+
 
 local log = wezterm.log_info
 local M = {}
@@ -43,6 +45,22 @@ M.setup = function(config)
 
             wezterm.log_info("正在為 ID " .. req_id .. " 注入資料")
             pane:send_text(inject_cmd)
+        end
+
+        if name == "CLIP" then
+
+            clip_receiver.receive(value, window, pane)
+            -- local log_file = "D:\\tmp\\wezterm-clip-test.log"
+            -- local f = io.open(log_file, "a")
+            --
+            -- if f then
+            --     -- f:write(os.date("%Y-%m-%d %H:%M:%S"))
+            --     -- f:write(string.format("  CLIP length=%d\n", #value))
+            --     f:write(os.date("%Y-%m-%d %H:%M:%S"), "  CLIP value=[", value, "]\n")
+            --     f:close()
+            -- end
+            --
+            -- window:copy_to_clipboard(value)
         end
 
         -- 當接收到 TRIGGER_ACTION 且值為 "PASTE" 時
