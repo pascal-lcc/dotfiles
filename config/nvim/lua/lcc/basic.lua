@@ -111,21 +111,21 @@ local function osc52_yank(lines)
     local str = table.concat(lines, "\n")
     local len = #str
 
-    if len > 65536 then
-        vim.notify(
-            string.format(
-                "Yanked %d bytes (Exceeds OSC 52 64KB safety limit, copied to local Neovim register only)",
-                len
-            ),
-            vim.log.levels.WARN
-        )
-        return
-    end
+    -- if len > 1048576 then
+    --     vim.notify(
+    --         string.format(
+    --             "Yanked %d bytes (Exceeds OSC 52 64KB safety limit, copied to local Neovim register only)",
+    --             len
+    --         ),
+    --         vim.log.levels.WARN
+    --     )
+    --     return
+    -- end
     -- 關鍵修正：改用 Neovim 內建的 base64 編碼，不需呼叫外部系統指令 (Win11/pwsh 相容)
     local b64 = vim.base64.encode(str)
     local osc = "\27]52;c;" .. b64 .. "\7"
     if os.getenv("TMUX") then
-        osc = "\27Ptmux;\27" .. osc .. "\27\\"
+        -- osc = "\27Ptmux;\27" .. osc .. "\27\\"
     end
 
     vim.defer_fn(function()

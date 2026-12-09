@@ -375,8 +375,146 @@ end
 
 local ok_statusline, mini_statusline = pcall(require, "mini.statusline")
 if ok_statusline then
+    -- 檔名顯示模式
+    local filename_only = false
+    local path_shown_at = 0
+
+    -- 取得目前 buffer 的絕對路徑
+    local function get_full_path()
+        local path = vim.fn.expand("%:p")
+
+        if path == "" then
+            vim.notify("目前 buffer 尚未命名", vim.log.levels.WARN)
+            return nil
+        end
+
+        return path
+    end
+
+    -- 自訂 active statusline
+    local function active_content()
+        local mode, mode_hl = MiniStatusline.section_mode({ trunc_width = 120 })
+        local git = MiniStatusline.section_git({ trunc_width = 40 })
+        local diff = MiniStatusline.section_diff({ trunc_width = 75 })
+        local diagnostics = MiniStatusline.section_diagnostics({ trunc_width = 75 })
+        local lsp = MiniStatusline.section_lsp({ trunc_width = 75 })
+        local fileinfo = MiniStatusline.section_fileinfo({ trunc_width = 120 })
+        local location = MiniStatusline.section_location({ trunc_width = 75 })
+        local search = MiniStatusline.section_searchcount({ trunc_width = 75 })
+
+        -- 完整路徑模式：依整條 statusline 的實際寬度決定是否縮短
+        -- 僅檔名模式使用 %t
+        local filename
+
+        if filename_only or vim.bo.buftype == "terminal" then
+            filename = "%t%m%r"
+        else
+            local path = vim.fn.expand("%:p"):gsub("\\", "/")
+            local full_filename = path:gsub("%%", "%%%%") .. "%m%r"
+
+            -- 用其他 statusline 欄位一起計算實際寬度
+            local width_check = MiniStatusline.combine_groups({
+                { hl = mode_hl, strings = { mode } },
+                { hl = "MiniStatuslineDevinfo", strings = { git, diff, diagnostics, lsp } },
+                { hl = "MiniStatuslineFilename", strings = { full_filename } },
+                { hl = "MiniStatuslineFileinfo", strings = { fileinfo } },
+                { hl = mode_hl, strings = { search, location } },
+            })
+
+            local winid = vim.api.nvim_get_current_win()
+            local width = vim.api.nvim_eval_statusline(width_check, {
+                winid = winid,
+            }).width
+
+            if width <= vim.api.nvim_win_get_width(winid) then
+                filename = full_filename
+            else
+                local parts = vim.split(path, "/", { trimempty = true })
+
+                if #parts > 3 then
+                    path = ".../" .. table.concat(parts, "/", #parts - 2)
+                end
+
+                filename = path:gsub("%%", "%%%%") .. "%m%r"
+            end
+        end
+
+        return MiniStatusline.combine_groups({
+            { hl = mode_hl, strings = { mode } },
+            { hl = "MiniStatuslineDevinfo", strings = { git, diff, diagnostics, lsp } },
+            "%<",
+            { hl = "MiniStatuslineFilename", strings = { filename } },
+            "%=",
+            { hl = "MiniStatuslineFileinfo", strings = { fileinfo } },
+            { hl = mode_hl, strings = { search, location } },
+        })
+    end
+
     mini_statusline.setup({
-        use_icons = true, -- 自動使用 mini.icons 的圖示
+        use_icons = true,
+        content = {
+            active = active_content,
+        },
+    })
+
+    vim.api.nvim_set_hl(0, "MiniStatuslineFilename", {
+        fg = "#a6d5e5",
+        italic = true,
+    })
+    -- Toggle：完整路徑 / 僅檔名
+    vim.api.nvim_create_user_command("StatuslineFilenameToggle", function()
+        filename_only = not filename_only
+        vim.cmd("redrawstatus")
+
+        vim.notify(filename_only and "Statusline：僅顯示檔名" or "Statusline：完整路徑（自動縮短）")
+    end, { desc = "Toggle statusline filename display" })
+
+    -- 臨時查看完整絕對路徑
+    vim.api.nvim_create_user_command("StatuslineShowPath", function()
+        local path = get_full_path()
+        if path then
+            path_shown_at = vim.uv.hrtime()
+            vim.notify(path, vim.log.levels.INFO, { title = "Full path" })
+        end
+    end, { desc = "Show current buffer absolute path" })
+    -- 複製完整絕對路徑到 unnamed register 和 clipboard
+    local function copy_statusline_path()
+        local path = get_full_path()
+        if not path then
+            return
+        end
+
+        if filename_only then
+            path = vim.fn.fnamemodify(path, ":t")
+        end
+
+        local ok, err = pcall(vim.fn.setreg, "+", path)
+        if not ok then
+            vim.notify("Clipboard 寫入失敗：" .. tostring(err), vim.log.levels.WARN)
+            return
+        end
+
+        vim.notify("已複製：" .. path)
+    end
+
+    vim.api.nvim_create_user_command("StatuslineCopyPath", copy_statusline_path, {
+        desc = "Copy current buffer absolute path",
+    })
+
+    vim.keymap.set("n", "<leader>sp", function()
+        local now = vim.uv.hrtime()
+        local elapsed = now - path_shown_at
+
+        if path_shown_at > 0 and elapsed < 2000000000 then
+            path_shown_at = 0
+            copy_statusline_path()
+            return
+        end
+
+        path_shown_at = now
+        vim.cmd("StatuslineFilenameToggle")
+    end, {
+        desc = "Toggle Path / Double-tap to Copy",
     })
 end
 
@@ -562,4 +700,34 @@ end, { desc = "Search Git Modified Files" })
 map("n", "<leader>fd", function()
     MiniExtra.pickers.diagnostic()
 end, { desc = "Find Diagnostics" })
+
+
+-- 原生 Tabline：顯示各 Tab 目前 buffer 的編號與檔名
+vim.o.showtabline = 1
+
+vim.o.tabline = "%!v:lua.MyTabline()"
+
+_G.MyTabline = function()
+    local tabs = vim.api.nvim_list_tabpages()
+    local current = vim.api.nvim_get_current_tabpage()
+    local result = {}
+
+    for _, tab in ipairs(tabs) do
+        local win = vim.api.nvim_tabpage_get_win(tab)
+        local buf = vim.api.nvim_win_get_buf(win)
+        local name = vim.api.nvim_buf_get_name(buf)
+
+        name = name ~= "" and vim.fn.fnamemodify(name, ":t") or "[No Name]"
+
+        -- 跳脫 Tabline 格式字串中的特殊字元
+        name = name:gsub("%%", "%%%%")
+
+        local hl = tab == current and "%#TabLineSel#" or "%#TabLine#"
+
+        table.insert(result, hl .. " " .. buf .. " " .. name .. " ")
+    end
+
+    return table.concat(result) .. "%#TabLineFill#"
+end
+
 

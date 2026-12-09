@@ -1,6 +1,7 @@
 local wezterm = require 'wezterm'
 local platform = require('utils.platform')
 local mytool = require 'config.mytool'
+local tab_mru = require("events.tab_mru")
 
 local merge_lists = mytool.merge_lists
 local act = wezterm.action
@@ -144,28 +145,8 @@ local keys = {
         key = 'q',
         mods = 'LEADER|CTRL',
         action = wezterm.action_callback(function(window, pane)
-            -- 從歷史中往回找
-            -- #tab_history 是當前分頁，#tab_history - 1 是上一個
-            for i = #tab_history - 1, 1, -1 do
-                local last_tab_id = tab_history[i]
-                
-                -- 核心功能：檢查這個 Tab ID 是否還存在於目前的視窗中
-                local all_tabs = window:mux_window():tabs()
-                local target_tab = nil
-                for _, t in ipairs(all_tabs) do
-                    if t:tab_id() == last_tab_id then
-                        target_tab = t
-                        break
-                    end
-                end
-
-                if target_tab then
-                    target_tab:activate()
-                    -- 成功跳轉後，清理一下歷史，把剛跳過去的設為最新
-                    return
-                end
-            end
-            window:toast_notification("WezTerm", "找不到有效的前一個分頁", 1000)
+            tab_mru.switch(window)
+            -- window:toast_notification("WezTerm", "找不到有效的前一個分頁", 1000)
         end),
     },
 

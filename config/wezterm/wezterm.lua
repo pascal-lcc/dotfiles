@@ -21,6 +21,7 @@ local myfonts = require("config.fonts")
 local mycolor = require("colors.custom")
 local nvim = require("events.nvim")
 local uservar = require("events.user-var")
+local ev_tab = require("events.tab-title")
 
 appearance.apply_to_config(config)
 bindkeys.apply_to_config(config, tab_history)
@@ -28,41 +29,42 @@ launch.apply_to_config(config)
 myfonts.apply_to_config(config)
 nvim.setup(config)
 uservar.setup(config)
+ev_tab.setup(config)
 
 config.colors = mycolor
 -- 調整行高：1.0 是預設，0.9 ~ 0.95 會比較緊湊，超過 1.0 會變更鬆
 -- config.line_height = 0.95
 --
 
-wezterm.on("format-tab-title", function(tab, tabs, panes, config, hover, max_width)
-    local title = tab.active_pane.title
-
-    local title = tab.tab_title
-
-    -- 2. 如果沒有手動標題 (title 為空或長度為 0)，則抓取當前執行的程式名稱
-    if not title or #title == 0 then
-        title = tab.active_pane.title:gsub("%.exe$", "")
-    end
-
-    -- 3. 可以在這裡處理你想要的文字格式，例如加上編號
-    local index = tab.tab_index + 1
-    if tab.is_active then
-        local current_tab_id = tab.tab_id
-        -- 如果歷史最後一個不是現在這個，就存進去
-        if tab_history[#tab_history] ~= current_tab_id then
-            table.insert(tab_history, current_tab_id)
-        end
-        -- 限制歷史長度，避免記憶體洩漏 (保留最後 10 個即可)
-        if #tab_history > 20 then
-            table.remove(tab_history, 1)
-        end
-    end
-
-    -- 回傳最終要顯示在 Tab 上的字串
-    return {
-        { Text = " " .. index .. ": " .. title .. " " },
-    }
-end)
+-- wezterm.on("format-tab-title", function(tab, tabs, panes, config, hover, max_width)
+--     local title = tab.active_pane.title
+--     local title = tab.tab_title
+--
+--     -- 2. 如果沒有手動標題 (title 為空或長度為 0)，則抓取當前執行的程式名稱
+--     if not title or #title == 0 then
+--         title = tab.active_pane.title:gsub("%.exe$", "")
+--     end
+--     tab_mru.observe(tab, tabs)
+--
+--     -- 3. 可以在這裡處理你想要的文字格式，例如加上編號
+--     local index = tab.tab_index + 1
+--     -- if tab.is_active then
+--     --     local current_tab_id = tab.tab_id
+--     --     -- 如果歷史最後一個不是現在這個，就存進去
+--     --     if tab_history[#tab_history] ~= current_tab_id then
+--     --         table.insert(tab_history, current_tab_id)
+--     --     end
+--     --     -- 限制歷史長度，避免記憶體洩漏 (保留最後 10 個即可)
+--     --     if #tab_history > 20 then
+--     --         table.remove(tab_history, 1)
+--     --     end
+--     -- end
+--
+--     -- 回傳最終要顯示在 Tab 上的字串
+--     return {
+--         { Text = " " .. index .. ": " .. title .. " " },
+--     }
+-- end)
 
 local scoop_path = os.getenv("SCOOP") or (os.getenv("USERPROFILE") .. "\\scoop")
 local scoop_shims = scoop_path .. "\\shims"
