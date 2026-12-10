@@ -236,6 +236,7 @@ end, { desc = "Smart Quit All" })
 
 -- Ctrl+q：當你連對話框都懶得看，想直接「炸掉」所有視窗時
 vim.keymap.set("n", "<leader>qq", ":qa!<CR>", { desc = "Emergency Force Quit All" })
+vim.keymap.set("n", "<leader>qb", ":q<CR>", { desc = "Just :q" })
 
 local map = vim.keymap.set
 

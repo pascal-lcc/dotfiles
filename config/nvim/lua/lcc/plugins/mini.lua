@@ -133,9 +133,23 @@ if ok_pick then
         f2:close()
     end
 
+    local function get_buffer_dir()
+        local buf = vim.api.nvim_get_current_buf()
+        local name = vim.api.nvim_buf_get_name(buf)
+
+        if name == "" or vim.bo[buf].buftype ~= "" then
+            return vim.fn.getcwd()
+        end
+
+        local dir = vim.fn.fnamemodify(name, ":p:h")
+        return vim.fn.isdirectory(dir) == 1 and dir or vim.fn.getcwd()
+    end
+
     local pick_tabs = function()
         local tabs = vim.api.nvim_list_tabpages()
         local items = {}
+
+        -- 取得目前 Buffer 的目錄；沒有有效檔案路徑就退回 cwd
 
         for i, tabpage in ipairs(tabs) do
             local win = vim.api.nvim_tabpage_get_win(tabpage)
@@ -176,26 +190,36 @@ if ok_pick then
         mini_pick.builtin.files()
     end, { desc = "Find Files (App Only)" })
 
-    vim.keymap.set("n", "<leader>fg", function()
-        -- 內文搜尋也一樣聽控制中心的話
-        vim.env.RIPGREP_CONFIG_PATH = rg_app_only
-        mini_pick.builtin.grep_live()
-    end, { desc = "Find Text (App Only)" })
-
     vim.keymap.set("n", "<leader>fF", function()
         -- 切換到全域版控制中心，解除封印！
         vim.env.RIPGREP_CONFIG_PATH = rg_everything
         mini_pick.builtin.files()
     end, { desc = "Find Files (EVERYTHING)" })
 
+    vim.keymap.set("n", "<leader>fg", function()
+        vim.env.RIPGREP_CONFIG_PATH = rg_app_only
+        mini_pick.builtin.grep_live({}, {
+            source = { cwd = vim.fn.getcwd() },
+        })
+    end, { desc = "Find Text (App Only)" })
+
     vim.keymap.set("n", "<leader>fG", function()
         vim.env.RIPGREP_CONFIG_PATH = rg_everything
-        mini_pick.builtin.grep_live()
+        mini_pick.builtin.grep_live({}, {
+            source = { cwd = vim.fn.getcwd() },
+        })
     end, { desc = "Find Text (EVERYTHING)" })
 
     vim.keymap.set("n", "<leader>fb", function()
         mini_pick.builtin.buffers()
     end, { desc = "Pick Open Buffers" })
+
+    vim.keymap.set("n", "<leader>fB", function()
+        vim.env.RIPGREP_CONFIG_PATH = rg_app_only
+        mini_pick.builtin.grep_live({}, {
+            source = { cwd = get_buffer_dir() },
+        })
+    end, { desc = "Find Text (Buffer Dir)" })
 
     vim.keymap.set("n", "<leader>fr", function()
         local success, err = pcall(function()
@@ -521,6 +545,11 @@ end
 local ok_clue, mini_clue = pcall(require, "mini.clue")
 if ok_clue then
     mini_clue.setup({
+        window = {
+            config = {
+                width = "auto",
+            },
+        },
         triggers = {
             { mode = "n", keys = "<Leader>" }, -- 當按下 <Leader> 鍵時觸發提示
             { mode = "x", keys = "<Leader>" },
@@ -700,34 +729,3 @@ end, { desc = "Search Git Modified Files" })
 map("n", "<leader>fd", function()
     MiniExtra.pickers.diagnostic()
 end, { desc = "Find Diagnostics" })
-
-
--- 原生 Tabline：顯示各 Tab 目前 buffer 的編號與檔名
-vim.o.showtabline = 1
-
-vim.o.tabline = "%!v:lua.MyTabline()"
-
-_G.MyTabline = function()
-    local tabs = vim.api.nvim_list_tabpages()
-    local current = vim.api.nvim_get_current_tabpage()
-    local result = {}
-
-    for _, tab in ipairs(tabs) do
-        local win = vim.api.nvim_tabpage_get_win(tab)
-        local buf = vim.api.nvim_win_get_buf(win)
-        local name = vim.api.nvim_buf_get_name(buf)
-
-        name = name ~= "" and vim.fn.fnamemodify(name, ":t") or "[No Name]"
-
-        -- 跳脫 Tabline 格式字串中的特殊字元
-        name = name:gsub("%%", "%%%%")
-
-        local hl = tab == current and "%#TabLineSel#" or "%#TabLine#"
-
-        table.insert(result, hl .. " " .. buf .. " " .. name .. " ")
-    end
-
-    return table.concat(result) .. "%#TabLineFill#"
-end
-
-

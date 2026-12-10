@@ -343,6 +343,18 @@ vim.api.nvim_create_autocmd("LspAttach", {
             })
         )
 
+        -- Reset diagnostics
+        vim.keymap.set("n", "<leader>dr", function()
+            vim.diagnostic.reset()
+        end, { desc = "Reset Diagnostics" })
+
+        -- Restart lua_ls
+        vim.keymap.set("n", "<leader>dR", function()
+            vim.lsp.enable("lua_ls", false)
+            vim.diagnostic.reset()
+            vim.lsp.enable("lua_ls", true)
+        end, { desc = "Restart Lua LSP" })
+
         vim.keymap.set("n", "K", vim.lsp.buf.hover, opts)
 
         -- vim.keymap.set("n", "<leader>D", function()
@@ -409,47 +421,6 @@ if ok then
         f2:close()
     end
 
-    vim.keymap.set("n", "<leader>ff", function()
-        vim.env.RIPGREP_CONFIG_PATH = rg_app_only
-        mini_pick.builtin.files()
-    end, { desc = "Find Files (App Only)" })
-
-    vim.keymap.set("n", "<leader>fg", function()
-        -- 內文搜尋也一樣聽控制中心的話
-        vim.env.RIPGREP_CONFIG_PATH = rg_app_only
-        mini_pick.builtin.grep_live()
-    end, { desc = "Find Text (App Only)" })
-
-    vim.keymap.set("n", "<leader>fF", function()
-        -- 切換到全域版控制中心，解除封印！
-        vim.env.RIPGREP_CONFIG_PATH = rg_everything
-        mini_pick.builtin.files()
-    end, { desc = "Find Files (EVERYTHING)" })
-
-    vim.keymap.set("n", "<leader>fG", function()
-        vim.env.RIPGREP_CONFIG_PATH = rg_everything
-        mini_pick.builtin.grep_live()
-    end, { desc = "Find Text (EVERYTHING)" })
-
-    vim.keymap.set("n", "<leader>fb", function()
-        mini_pick.builtin.buffers()
-    end, { desc = "Pick Open Buffers" })
-
-    vim.keymap.set("n", "<leader>fr", function()
-        local success, err = pcall(function()
-            require("mini.pick").builtin.resume()
-        end)
-        if not success then
-            vim.notify("目前沒有上一次的搜尋紀錄可供回復！", vim.log.levels.INFO)
-        end
-    end, { desc = "Resume Last Pick" })
-
-    vim.keymap.set("n", "<leader>tc", "<cmd>tabclose<cr>", { desc = "Close Current Tab" })
-    vim.keymap.set("n", "H", "<cmd>bprevious<cr>", { desc = "Buffer (左)" })
-    vim.keymap.set("n", "L", "<cmd>bnext<cr>", { desc = "Buffer (右)" })
-    vim.keymap.set("n", "[t", "<cmd>tabprevious<cr>", { desc = "上一個 Tab" })
-    vim.keymap.set("n", "]t", "<cmd>tabnext<cr>", { desc = "下一個 Tab" })
-    vim.keymap.set("n", "<leader>bd", "<cmd>bdelete<cr>", { desc = "Delete Buffer" })
     vim.g.last_tab = 1
     vim.g.current_tab = vim.fn.tabpagenr()
     -- 2. 透過 autocmd 在離開 Tab 時自動記錄
