@@ -70,7 +70,7 @@ if [[ $- == *i* ]]; then
     bind 'set vi-cmd-mode-string "\1\e[1;35m\2󰌌 (N)\1\e[0m\2 "'
 
     # 靈敏度設定 (重要：10ms 才是真正的 vi 體感)
-    bind 'set keyseq-timeout 10'
+    bind 'set keyseq-timeout 100'
     
     # === 2. 精緻色塊 PS1 (Nerd Font 版) ===
     # 格式：[時間] 使用者@主機 (色塊) 路徑 (色塊)
@@ -79,12 +79,11 @@ if [[ $- == *i* ]]; then
     # bind 'set vi-ins-mode-string "\1\e[0;30;42m\2 I \1\e[0m \2"'
     # bind 'set vi-cmd-mode-string "\1\e[0;30;47m\2 N \1\e[0m \2"'
     # 讓按 ESC 切換模式更靈敏 (預設 400ms 改為 10ms)
-    bind 'set keyseq-timeout 10'
+    bind 'set keyseq-timeout 100'
 fi
 
 [ -f "$MY_DOTFILES_ROOT/config/shell/common_all.sh" ] && source "$MY_DOTFILES_ROOT/config/shell/common_all.sh"
 
 
 [ -f "$HOME/.bashrc_local" ] && source "$HOME/.bashrc_local"
-
 

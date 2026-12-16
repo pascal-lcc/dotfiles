@@ -350,7 +350,11 @@ function Setup-PowerShellEnvironment {
     if (!(Test-Path $scoopPwsh)) {
         Write-Host "[!] Installing PowerShell 7 via Scoop..." -ForegroundColor Yellow
         # 這裡必須用 powershell，因為這是 scoop install 的正確名稱
-        & scoop install pwsh $gFlag
+        if ($GlobalFlag) {
+            & scoop install pwsh $GlobalFlag
+        } else {
+            & scoop install pwsh
+        }
     } else {
         Write-Host "[√] Scoop 版 PowerShell 7 已安裝。" -ForegroundColor Green
         cmd /c "powershell -NoProfile -ExecutionPolicy Bypass -Command `"scoop update pwsh`""
@@ -719,18 +723,42 @@ if ([string]::IsNullOrEmpty($scoopRoot)) {
     }
 }
 
-$required_buckets = @{
-    "extras"             = $null
-    "nerd-fonts"         = "https://github.com/matthewjberger/scoop-nerd-fonts"
-    "sarasa-nerd-fonts"  = "https://github.com/jonz94/scoop-sarasa-nerd-fonts"
-    "fonts"              = "https://github.com/gh0stzk/dotfiles.git"
+# 1. Bucket 定義：Url + CheckApps（只負責檢查與載入 bucket，實際安裝仍交由後面 $apps 處理）
+$required_buckets = [ordered]@{
+    "extras"            = @{ Url = $null; CheckApps = @() }
+    "nerd-fonts"        = @{ Url = "https://github.com/matthewjberger/scoop-nerd-fonts"; CheckApps = @("JetBrainsMono-NF") }
+    "sarasa-nerd-fonts" = @{ Url = "https://github.com/jonz94/scoop-sarasa-nerd-fonts"; CheckApps = @("sarasa-term-tc-nerd-font") }
+    # "fonts"           = @{ Url = "https://github.com/gh0stzk/dotfiles.git"; CheckApps = @() }
+    "arke"              = @{ Url = "https://github.com/Koimsurai/scoop-bucket"; CheckApps = @() }
 }
 
+$installedBuckets = @(scoop bucket list 2>$null | ForEach-Object { $_.Name })
+$installedAppsText = scoop list 2>$null | Out-String
+$skipAppsInLoop = @()
+$bucketsChanged = $false
+
 foreach ($bucket in $required_buckets.Keys) {
-    # 組合出該 bucket 的正確資料夾路徑
+    $spec = $required_buckets[$bucket]
+    $url = $spec.Url
+    $checkApps = @($spec.CheckApps)
+
+    # 若有指定對應套件，檢查是否「全部」都已安裝；全部存在就跳過此 bucket 與其字型
+    if ($checkApps.Count -gt 0) {
+        $allPresent = $true
+        foreach ($pkg in $checkApps) {
+            if ($installedAppsText -notmatch "(?m)^\s*$([regex]::Escape($pkg))\s+") {
+                $allPresent = $false
+                break
+            }
+        }
+        if ($allPresent) {
+            Write-Host "[+] Bucket '$bucket' 對應項目 ($($checkApps -join ', ')) 已存在，跳過 bucket 載入與安裝。" -ForegroundColor Gray
+            $skipAppsInLoop += $checkApps
+            continue
+        }
+    }
+
     $bucketDir = Join-Path $scoopRoot "buckets\$bucket"
-    
-    # 防禦機制：如果資料夾存在但不是合法的 git repository，強制砍掉重建
     if ((Test-Path $bucketDir) -and !(Test-Path (Join-Path $bucketDir ".git"))) {
         Write-Host "[!] 發現損壞的 Bucket ($bucket)，正在清除並重新建立..." -ForegroundColor Yellow
         Remove-Item -Path $bucketDir -Recurse -Force -ErrorAction SilentlyContinue
@@ -738,27 +766,24 @@ foreach ($bucket in $required_buckets.Keys) {
 
     if ($installedBuckets -notcontains $bucket -or !(Test-Path (Join-Path $bucketDir ".git"))) {
         Write-Host "[*] 正在新增 Scoop Bucket: $bucket" -ForegroundColor Cyan
-        
         $bucketArgs = @('bucket', 'add', $bucket)
-        $url = $required_buckets[$bucket]
-        if ($url) {
-            $bucketArgs += $url
-        }
-        if ($gFlag) {
-            $bucketArgs += $gFlag
-        }
-        
+        if ($url) { $bucketArgs += $url }
+        if ($gFlag) { $bucketArgs += $gFlag }
         & scoop @bucketArgs
+        $installedBuckets = @(scoop bucket list 2>$null | ForEach-Object { $_.Name })
+        $bucketsChanged = $true
     } else {
         Write-Host "[+] Bucket '$bucket' 已存在且正常，跳過。" -ForegroundColor Gray
     }
 }
 
-Write-Host "[*] 正在更新 Scoop 本地清單與快取..." -ForegroundColor Cyan
-# 關鍵：新增完 bucket 後，強制更新本地 Scoop 清單與快取，確保抓得到新 manifest
-scoop cleanup *
-& scoop update
-
+if ($bucketsChanged) {
+    Write-Host "[*] 正在更新 Scoop 本地清單與快取..." -ForegroundColor Cyan
+    scoop cleanup *
+    & scoop update
+} else {
+    Write-Host "[+] 無新增/變更的 Bucket，跳過 scoop update。" -ForegroundColor Gray
+}
 
 # 2. 軟體安裝
 $apps = @(
@@ -768,7 +793,7 @@ $apps = @(
     "gh", "sublime-text", "wezterm", "JetBrainsMono-NF", 
     "sarasa-term-tc-nerd-font", "lazygit", "posh-git", "delta",
     "fastfetch", "fnm", "python", "tree-sitter", "zig",
-    "stylua"
+    "stylua", "arke"
 )
 #"sarasa-gothic"  #這個會小很多
 

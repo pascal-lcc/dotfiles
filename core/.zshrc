@@ -11,8 +11,14 @@ stty -ixon
 
 # 4. Vi 模式設定 (Zsh 的專業寫法)
 bindkey -v
-export KEYTIMEOUT=1 # 讓 Esc 切換模式反應更快
+export KEYTIMEOUT=20 # 讓 Esc 切換模式反應更快
 export XDG_CONFIG_HOME="$HOME/.config"
+
+# 超過 100 字元就停止 autosuggest，避免貼上長文卡死
+ZSH_AUTOSUGGEST_BUFFER_MAX_SIZE=100
+
+# 如果有裝 zsh-syntax-highlighting，超過 512 字元就停止即時上色
+ZSH_HIGHLIGHT_MAXLENGTH=512
 
 
 # 1. 取得目前腳本的絕對路徑 (相容 Bash & Zsh)

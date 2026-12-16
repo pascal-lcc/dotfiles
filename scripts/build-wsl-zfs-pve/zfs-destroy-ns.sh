@@ -23,7 +23,6 @@ set -uo pipefail
 export LC_ALL=C
 
 PROGRAM="${0##*/}"
-LOG_BASE="${SAVE_ZFS_DESTROY_DIR:-/var/log/zfs-destroy}"
 LOG_DIR=""
 
 ARGS=()
@@ -48,7 +47,6 @@ POST_DESTROY_OK=1
 die() {
     echo >&2
     echo "ERROR: $*" >&2
-    [[ -n "$LOG_DIR" ]] && echo "Evidence: $LOG_DIR" >&2
     exit 1
 }
 
@@ -69,7 +67,6 @@ print_command() {
 on_signal() {
     echo
     echo "收到中斷訊號，停止 wrapper。"
-    [[ -n "$LOG_DIR" ]] && echo "Evidence: $LOG_DIR"
     exit 130
 }
 
@@ -133,565 +130,10 @@ capture_history_tail() {
     return 0
 }
 
-get_guid() {
-    zfs get -H -o value guid "$1"
-}
-
-get_type() {
-    zfs get -H -o value type "$1"
-}
-
-get_property() {
-    zfs get -H -o value "$2" "$1"
-}
-
-# Extract the exact object names emitted by `zfs destroy -n -v`.
-extract_destroy_names() {
-    local preview_file="$1"
-    local names_file="$2"
-
-    awk '
-        /^would destroy / {
-            name = substr($0, 15)
-            print name
-            found++
-        }
-        END {
-            if (found == 0) exit 1
-        }
-    ' "$preview_file" >"$names_file"
-}
-
-# Convert a verbose dry-run into an ordered name/GUID/type manifest.
-# Fail closed if any line cannot be resolved to a current ZFS object.
-build_destroy_manifest() {
-    local names_file="$1"
-    local manifest_file="$2"
-    local name guid object_type sorted_file
-
-    [[ -s "$names_file" ]] || return 1
-
-    sorted_file="${names_file}.sorted"
-    sort -u "$names_file" >"$sorted_file" || return 1
-    local original_count unique_count
-    original_count="$(wc -l <"$names_file" | tr -d ' ')"
-    unique_count="$(wc -l <"$sorted_file" | tr -d ' ')"
-    rm -f -- "$sorted_file"
-    if [[ "$original_count" != "$unique_count" ]]; then
-        echo "ERROR: dry-run manifest contains duplicate object names." >&2
-        return 1
-    fi
-
-    : >"$manifest_file" || return 1
-
-    while IFS= read -r name; do
-        [[ -n "$name" ]] || return 1
-        [[ "$name" != *'#'* ]] || {
-            echo "ERROR: bookmark appeared in destroy manifest: $name" >&2
-            return 1
-        }
-
-        guid="$(get_guid "$name" 2>/dev/null)" || {
-            echo "ERROR: cannot read GUID for planned object: $name" >&2
-            return 1
-        }
-        [[ "$guid" =~ ^[0-9]+$ ]] || {
-            echo "ERROR: invalid GUID for planned object: $name" >&2
-            return 1
-        }
-
-        object_type="$(get_type "$name" 2>/dev/null)" || {
-            echo "ERROR: cannot read type for planned object: $name" >&2
-            return 1
-        }
-
-        case "$object_type" in
-            filesystem|volume|snapshot) ;;
-            *)
-                echo "ERROR: unsupported planned object type '$object_type': $name" >&2
-                return 1
-                ;;
-        esac
-
-        printf '%s\t%s\t%s\n' \
-            "$name" "$guid" "$object_type" >>"$manifest_file" || return 1
-    done <"$names_file"
-
-    [[ -s "$manifest_file" ]]
-}
-
-# Verify every planned object still has the same GUID and type.
-verify_manifest_identity() {
-    local manifest_file="$1"
-    local name expected_guid expected_type current_guid current_type
-
-    while IFS=$'\t' read -r name expected_guid expected_type; do
-        [[ -n "$name" ]] || return 1
-
-        current_guid="$(get_guid "$name" 2>/dev/null)" || {
-            echo "FAIL: object missing or GUID unreadable: $name"
-            return 1
-        }
-        current_type="$(get_type "$name" 2>/dev/null)" || {
-            echo "FAIL: object type unreadable: $name"
-            return 1
-        }
-
-        if [[ "$current_guid" != "$expected_guid" ||
-              "$current_type" != "$expected_type" ]]; then
-            echo "FAIL: identity changed: $name"
-            echo "  Expected: GUID=$expected_guid TYPE=$expected_type"
-            echo "  Current:  GUID=$current_guid TYPE=$current_type"
-            return 1
-        fi
-    done <"$manifest_file"
-
-    return 0
-}
-
-# Populate unique pools and the datasets that are actually being destroyed.
-# Snapshot-only entries do not imply that their parent filesystem is destroyed.
-load_manifest_scope() {
-    local manifest_file="$1"
-    local name guid object_type base pool
-    local -A seen_datasets=()
-    local -A seen_pools=()
-
-    MANIFEST_DATASETS=()
-    MANIFEST_POOLS=()
-
-    while IFS=$'\t' read -r name guid object_type; do
-        base="${name%%@*}"
-        pool="${base%%/*}"
-
-        if [[ -z "${seen_pools[$pool]+x}" ]]; then
-            seen_pools["$pool"]=1
-            MANIFEST_POOLS+=("$pool")
-        fi
-
-        if [[ "$object_type" == "filesystem" || "$object_type" == "volume" ]]; then
-            if [[ -z "${seen_datasets[$name]+x}" ]]; then
-                seen_datasets["$name"]=1
-                MANIFEST_DATASETS+=("$name")
-            fi
-        fi
-    done <"$manifest_file"
-}
-
-# Shares are not silently changed by this wrapper. Active share properties
-# remain a hard stop; mountpoints themselves are explicitly unmounted below
-# in each process mount namespace using nsenter + ordinary umount.
-check_shares_disabled() {
-    local output_file="$1"
-    local dataset object_type sharenfs sharesmb mounted blocked=0
-
-    : >"$output_file" || return 1
-
-    for dataset in "${MANIFEST_DATASETS[@]}"; do
-        object_type="$(get_type "$dataset" 2>/dev/null)" || return 1
-        printf '%s\ttype\t%s\n' "$dataset" "$object_type" >>"$output_file"
-        [[ "$object_type" == "filesystem" ]] || continue
-
-        mounted="$(get_property "$dataset" mounted 2>/dev/null)" || return 1
-        sharenfs="$(get_property "$dataset" sharenfs 2>/dev/null)" || return 1
-        sharesmb="$(get_property "$dataset" sharesmb 2>/dev/null)" || return 1
-
-        printf '%s\tmounted\t%s\n' "$dataset" "$mounted" >>"$output_file"
-        printf '%s\tsharenfs\t%s\n' "$dataset" "$sharenfs" >>"$output_file"
-        printf '%s\tsharesmb\t%s\n' "$dataset" "$sharesmb" >>"$output_file"
-
-        if [[ "$sharenfs" != "off" || "$sharesmb" != "off" ]]; then
-            echo "BLOCK: $dataset sharenfs=$sharenfs sharesmb=$sharesmb"
-            blocked=1
-        fi
-    done
-
-    ((blocked == 0))
-}
-
-# Decode the escaped mountpoint field from /proc/PID/mountinfo.
-# Bash printf %b understands the kernel's octal escapes (\040, \011, etc.).
-decode_mountinfo_path() {
-    printf -v DECODED_MOUNTPOINT '%b' "$1"
-}
-
-# Read Linux task state from /proc/PID/stat.
-# The comm field is parenthesized and may itself contain spaces or ')', so
-# strip through the final ') ' before reading field 3 (task state).
-read_proc_state() {
-    local proc_dir="$1"
-    local stat_line rest
-
-    [[ -r "$proc_dir/stat" ]] || return 1
-    IFS= read -r stat_line < "$proc_dir/stat" || return 1
-    rest="${stat_line##*) }"
-    [[ "$rest" != "$stat_line" && -n "$rest" ]] || return 1
-    printf '%s\n' "${rest%% *}"
-}
-
-# Scan every visible process mount table for ZFS sources in the destroy set.
-# Output plan rows: namespace, representative PID, mount ID, escaped mountpoint, source.
-# Return 0=no matches, 1=matches found, 2=scan incomplete.
-scan_mount_namespaces() {
-    local output_file="$1"
-    local plan_file="$2"
-    local dataset_file="$LOG_DIR/.mount-scan-datasets.txt"
-    local raw_plan="$LOG_DIR/.mount-scan-plan-raw.tsv"
-    local proc pid ns state tmp_matches mount_id escaped_mp fstype source key
-    local scanned=0 vanished=0 dead_skipped=0 unreadable=0 matched_pids=0
-    local -A seen_mount_entries=() seen_namespaces=()
-
-    : >"$output_file" || return 2
-    : >"$plan_file" || return 2
-    : >"$dataset_file" || return 2
-    : >"$raw_plan" || return 2
-    printf '%s\n' "${MANIFEST_DATASETS[@]}" >"$dataset_file" || return 2
-
-    {
-        echo "Time: $(date --iso-8601=seconds)"
-        echo "Method: scan /proc/PID/mountinfo across visible mount namespaces"
-        echo "Scope: ZFS filesystem/volume objects in native destroy manifest"
-        echo "Matching: exact planned ZFS source or descendant of planned dataset"
-        echo
-    } >>"$output_file"
-
-    for proc in /proc/[0-9]*; do
-        [[ -d "$proc" ]] || continue
-        pid="${proc##*/}"
-
-        # Zombie/dead tasks have already released their mm/files/nsproxy and
-        # cannot retain a mount namespace. Their /proc/PID/mountinfo commonly
-        # fails with EINVAL; treating that as an unreadable live namespace is
-        # a false positive (for example, PID 11 [sh] <defunct> in this WSL host).
-        state="$(read_proc_state "$proc" 2>/dev/null || true)"
-        if [[ "$state" == "Z" || "$state" == "X" ]]; then
-            ((dead_skipped++))
-            printf 'SKIP dead/zombie PID=%s STATE=%s (no live mount namespace)\n' \
-                "$pid" "$state" >>"$output_file"
-            continue
-        fi
-
-        ns="$(readlink "$proc/ns/mnt" 2>/dev/null || true)"
-        if [[ -z "$ns" ]]; then
-            if [[ ! -d "$proc" ]]; then
-                ((vanished++))
-            else
-                # Recheck state to tolerate exit-to-zombie between the first
-                # stat read and the namespace symlink lookup.
-                state="$(read_proc_state "$proc" 2>/dev/null || true)"
-                if [[ "$state" == "Z" || "$state" == "X" ]]; then
-                    ((dead_skipped++))
-                    printf 'SKIP dead/zombie PID=%s STATE=%s (no live mount namespace)\n' \
-                        "$pid" "$state" >>"$output_file"
-                else
-                    ((unreadable++))
-                    printf 'UNREADABLE namespace PID=%s STATE=%s (process still present)\n' \
-                        "$pid" "${state:-unknown}" >>"$output_file"
-                fi
-            fi
-            continue
-        fi
-
-        tmp_matches="$LOG_DIR/.mount-match-${pid}.tmp"
-        if awk -v dataset_file="$dataset_file" '
-            BEGIN {
-                while ((getline d < dataset_file) > 0) {
-                    if (d != "") wanted[d] = 1
-                }
-                close(dataset_file)
-            }
-            {
-                for (i = 7; i <= NF; i++) {
-                    if ($i == "-") {
-                        fstype = $(i + 1)
-                        source = $(i + 2)
-                        if (fstype == "zfs") {
-                            for (d in wanted) {
-                                if (source == d || index(source, d "/") == 1) {
-                                    printf "%s\t%s\t%s\t%s\n", $1, $5, fstype, source
-                                    break
-                                }
-                            }
-                        }
-                        break
-                    }
-                }
-            }
-        ' "$proc/mountinfo" >"$tmp_matches" 2>/dev/null; then
-            ((scanned++))
-        else
-            rm -f -- "$tmp_matches"
-            if [[ ! -d "$proc" ]]; then
-                ((vanished++))
-            else
-                # The task may have become a zombie after namespace lookup but
-                # before mountinfo was opened. Recheck before classifying it as
-                # a genuinely unreadable live process.
-                state="$(read_proc_state "$proc" 2>/dev/null || true)"
-                if [[ "$state" == "Z" || "$state" == "X" ]]; then
-                    ((dead_skipped++))
-                    printf 'SKIP dead/zombie PID=%s STATE=%s (mountinfo unavailable after exit)\n' \
-                        "$pid" "$state" >>"$output_file"
-                else
-                    ((unreadable++))
-                    printf 'UNREADABLE mountinfo PID=%s NS=%s STATE=%s (process still present)\n' \
-                        "$pid" "$ns" "${state:-unknown}" >>"$output_file"
-                fi
-            fi
-            continue
-        fi
-
-        if [[ -s "$tmp_matches" ]]; then
-            ((matched_pids++))
-            seen_namespaces["$ns"]=1
-            {
-                echo
-                echo "PID=$pid NS=$ns"
-                ps -p "$pid" -o pid,ppid,user,comm,args 2>/dev/null || true
-            } >>"$output_file"
-
-            while IFS=$'\t' read -r mount_id escaped_mp fstype source; do
-                [[ -n "$source" ]] || continue
-                key="${ns}"$'\034'"${mount_id}"$'\034'"${escaped_mp}"$'\034'"${source}"
-                if [[ -z "${seen_mount_entries[$key]+x}" ]]; then
-                    seen_mount_entries["$key"]=1
-                    printf '%s\t%s\t%s\t%s\t%s\n' \
-                        "$ns" "$pid" "$mount_id" "$escaped_mp" "$source" >>"$raw_plan"
-                fi
-                printf 'MOUNT_ID=%s TARGET=%s SOURCE=%s FSTYPE=%s\n' \
-                    "$mount_id" "$escaped_mp" "$source" "$fstype" >>"$output_file"
-            done <"$tmp_matches"
-        fi
-        rm -f -- "$tmp_matches"
-    done
-
-    # Unmount children before parent mountpoints, within each namespace.
-    if [[ -s "$raw_plan" ]]; then
-        awk -F '\t' '{ p=$4; depth=gsub(/\//, "/", p); print depth "\t" $0 }' "$raw_plan" |
-            sort -t $'\t' -k1,1nr |
-            cut -f2- >"$plan_file" || return 2
-    fi
-
-    local planned_mounts
-    planned_mounts="$(wc -l <"$plan_file" | tr -d ' ')"
-
-    {
-        echo
-        echo "Readable mountinfo scanned: $scanned"
-        echo "Processes vanished during scan: $vanished"
-        echo "Zombie/dead processes skipped: $dead_skipped"
-        echo "Unreadable/incomplete live process entries: $unreadable"
-        echo "PIDs with matching ZFS mounts: $matched_pids"
-        echo "Unique namespaces with matching ZFS mounts: ${#seen_namespaces[@]}"
-        echo "Unique ZFS mount entries to unmount: $planned_mounts"
-        echo
-        echo "Namespace unmount plan (one row per mount entry):"
-        while IFS=$'\t' read -r plan_ns plan_pid plan_id plan_mp plan_source; do
-            [[ -n "$plan_ns" ]] || continue
-            printf 'NS=%s PID=%s MOUNT_ID=%s TARGET=%s SOURCE=%s\n' \
-                "$plan_ns" "$plan_pid" "$plan_id" "$plan_mp" "$plan_source"
-        done <"$plan_file"
-        echo
-        echo "NOTE: /proc scanning sees namespaces attached to visible processes."
-        echo "A namespace kept alive only by an nsfs handle may not have a PID here."
-    } >>"$output_file"
-
-    echo "mount-namespaces.txt saved"
-    echo "Matching PIDs: $matched_pids"
-    echo "Matching namespaces: ${#seen_namespaces[@]}"
-    echo "Mount entries requiring umount: $planned_mounts"
-    echo "Unreadable/incomplete entries: $unreadable"
-
-    rm -f -- "$dataset_file" "$raw_plan"
-
-    if ((unreadable > 0 || scanned == 0)); then
-        echo "BLOCK: mount namespace scan was incomplete."
-        return 2
-    fi
-    if ((planned_mounts > 0)); then
-        return 1
-    fi
-    return 0
-}
-
-print_namespace_unmount_plan() {
-    local plan_file="$1"
-    local ns pid mount_id escaped_mp source comm
-    local count=0
-
-    while IFS=$'\t' read -r ns pid mount_id escaped_mp source; do
-        [[ -n "$ns" ]] || continue
-        decode_mountinfo_path "$escaped_mp"
-        comm="$(ps -p "$pid" -o comm= 2>/dev/null || true)"
-        comm="${comm#"${comm%%[![:space:]]*}"}"
-        count=$((count + 1))
-        printf '  %2d. NS=%s PID=%s PROCESS=%q SOURCE=%s TARGET=%q\n' \
-            "$count" "$ns" "$pid" "$comm" "$source" "$DECODED_MOUNTPOINT"
-    done <"$plan_file"
-    ((count > 0)) || echo "  (no namespace mounts found)"
-}
-
-find_pid_for_namespace() {
-    local wanted_ns="$1"
-    local preferred_pid="$2"
-    local proc pid current_ns
-
-    if [[ -r "/proc/$preferred_pid/ns/mnt" ]]; then
-        current_ns="$(readlink "/proc/$preferred_pid/ns/mnt" 2>/dev/null || true)"
-        if [[ "$current_ns" == "$wanted_ns" ]]; then
-            printf '%s\n' "$preferred_pid"
-            return 0
-        fi
-    fi
-
-    for proc in /proc/[0-9]*; do
-        [[ -r "$proc/ns/mnt" ]] || continue
-        current_ns="$(readlink "$proc/ns/mnt" 2>/dev/null || true)"
-        if [[ "$current_ns" == "$wanted_ns" ]]; then
-            pid="${proc##*/}"
-            printf '%s\n' "$pid"
-            return 0
-        fi
-    done
-    return 1
-}
-
-# Return 0=matching mount still present, 1=mount absent, 2=namespace/proc unreadable.
-namespace_mount_present() {
-    local pid="$1"
-    local wanted_ns="$2"
-    local escaped_mp="$3"
-    local source="$4"
-    local current_ns
-
-    [[ -r "/proc/$pid/ns/mnt" && -r "/proc/$pid/mountinfo" ]] || return 2
-    current_ns="$(readlink "/proc/$pid/ns/mnt" 2>/dev/null || true)"
-    [[ "$current_ns" == "$wanted_ns" ]] || return 2
-
-    awk -v mp="$escaped_mp" -v src="$source" '
-        $5 == mp {
-            for (i = 7; i <= NF; i++) {
-                if ($i == "-") {
-                    if ($(i + 1) == "zfs" && $(i + 2) == src) found = 1
-                    break
-                }
-            }
-        }
-        END { exit(found ? 0 : 1) }
-    ' "/proc/$pid/mountinfo" 2>/dev/null
-}
-
-# Enter each affected mount namespace and use an ordinary umount. No -l/-f.
-# Stops on first failure; already-completed unmounts are logged and not rolled back.
-unmount_namespace_plan() {
-    local plan_file="$1"
-    local log_file="$2"
-    local ns preferred_pid mount_id escaped_mp source pid mountpoint
-    local index=0 rc present_rc
-
-    : >"$log_file" || return 1
-
-    while IFS=$'\t' read -r ns preferred_pid mount_id escaped_mp source; do
-        [[ -n "$ns" ]] || continue
-        index=$((index + 1))
-
-        pid="$(find_pid_for_namespace "$ns" "$preferred_pid")" || {
-            echo "FAIL: no live PID remains in namespace $ns" | tee -a "$log_file"
-            return 1
-        }
-
-        if namespace_mount_present "$pid" "$ns" "$escaped_mp" "$source"; then
-            :
-        else
-            present_rc=$?
-            if ((present_rc == 1)); then
-                echo "PASS: mount already disappeared (possibly propagated): NS=$ns SOURCE=$source" | tee -a "$log_file"
-                continue
-            fi
-            echo "FAIL: cannot revalidate mount in namespace $ns" | tee -a "$log_file"
-            return 1
-        fi
-
-        decode_mountinfo_path "$escaped_mp"
-        mountpoint="$DECODED_MOUNTPOINT"
-        local action_file="$LOG_DIR/ns-unmount-${index}.txt"
-
-        echo
-        echo "[$index] Unmount in namespace $ns (representative PID $pid)"
-        print_command "$NSENTER_BIN" --target "$pid" --mount --root -- "$UMOUNT_BIN" -- "$mountpoint"
-
-        if "$NSENTER_BIN" --target "$pid" --mount --root -- \
-            "$UMOUNT_BIN" -- "$mountpoint" >"$action_file" 2>&1; then
-            rc=0
-        else
-            rc=$?
-        fi
-
-        {
-            echo "NS=$ns PID=$pid MOUNT_ID=$mount_id SOURCE=$source TARGET=$mountpoint"
-            echo "Exit status: $rc"
-            cat "$action_file"
-        } >>"$log_file"
-
-        if ((rc != 0)); then
-            echo "FAIL: normal umount failed; no lazy/force fallback will be attempted."
-            tail -n 8 "$action_file" 2>/dev/null || true
-            return 1
-        fi
-
-        if namespace_mount_present "$pid" "$ns" "$escaped_mp" "$source"; then
-            echo "FAIL: mount still exists after umount: NS=$ns TARGET=$mountpoint SOURCE=$source"
-            return 1
-        else
-            present_rc=$?
-            if ((present_rc != 1)); then
-                echo "FAIL: unable to verify unmount in namespace $ns"
-                return 1
-            fi
-        fi
-
-        echo "PASS: unmounted $source at $mountpoint in $ns"
-    done <"$plan_file"
-
-    return 0
-}
-
-# Stable signature ignores the representative PID but detects namespace,
-# mount ID, mountpoint or ZFS source changes while awaiting confirmation.
-normalize_unmount_plan() {
-    local input_file="$1"
-    local output_file="$2"
-    awk -F '\t' 'NF >= 5 { print $1 "\t" $3 "\t" $4 "\t" $5 }' "$input_file" |
-        sort >"$output_file"
-}
-
-# After namespace cleanup, confirm every target filesystem is unmounted in
-# the caller's view and no network share property remains enabled.
-check_post_unmount_state() {
-    local output_file="$1"
-    local dataset object_type mounted sharenfs sharesmb blocked=0
-
-    : >"$output_file" || return 1
-    for dataset in "${MANIFEST_DATASETS[@]}"; do
-        object_type="$(get_type "$dataset" 2>/dev/null)" || return 1
-        printf '%s\ttype\t%s\n' "$dataset" "$object_type" >>"$output_file"
-        [[ "$object_type" == "filesystem" ]] || continue
-
-        mounted="$(get_property "$dataset" mounted 2>/dev/null)" || return 1
-        sharenfs="$(get_property "$dataset" sharenfs 2>/dev/null)" || return 1
-        sharesmb="$(get_property "$dataset" sharesmb 2>/dev/null)" || return 1
-
-        printf '%s\tmounted\t%s\n' "$dataset" "$mounted" >>"$output_file"
-        printf '%s\tsharenfs\t%s\n' "$dataset" "$sharenfs" >>"$output_file"
-        printf '%s\tsharesmb\t%s\n' "$dataset" "$sharesmb" >>"$output_file"
-
-        if [[ "$mounted" != "no" || "$sharenfs" != "off" || "$sharesmb" != "off" ]]; then
-            echo "BLOCK: $dataset mounted=$mounted sharenfs=$sharenfs sharesmb=$sharesmb"
-            blocked=1
-        fi
-    done
-    ((blocked == 0))
-}
+NS_SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+source "$NS_SCRIPT_DIR/lib/destroy-ns-manifest.sh"
+source "$NS_SCRIPT_DIR/lib/destroy-ns-mount.sh"
+source "$NS_SCRIPT_DIR/lib/destroy-ns-exec.sh"
 
 # ------------------------------------------------------------
 # 1. Environment
@@ -759,45 +201,25 @@ TARGET_POOL="${TARGET_DATASET%%/*}"
 [[ -n "$TARGET_POOL" ]] || die "無法判斷目標 pool：$TARGET"
 
 # ------------------------------------------------------------
-# 3. Create a private evidence directory
+# 3. Temporary working directory (auto-removed on exit)
 # ------------------------------------------------------------
-
-[[ "$LOG_BASE" == /* ]] || die "SAVE_ZFS_DESTROY_DIR 必須是絕對路徑"
-mkdir -p -- "$LOG_BASE" || die "無法建立紀錄根目錄：$LOG_BASE"
-LOG_BASE="$(realpath -e -- "$LOG_BASE")" || die "無法解析紀錄根目錄"
-[[ "$LOG_BASE" != "/" ]] || die "不允許將 / 設為證據根目錄"
-
-STAMP="$(date +%Y%m%d-%H%M%S)"
-SAFE_NAME="$TARGET"
-SAFE_NAME="${SAFE_NAME//\//_}"
-SAFE_NAME="${SAFE_NAME//@/_}"
-SAFE_NAME="${SAFE_NAME//#/_}"
-SAFE_NAME="${SAFE_NAME//[^a-zA-Z0-9_.-]/_}"
-SAFE_NAME="${SAFE_NAME:0:80}"
 
 umask 077
-LOG_DIR="$(mktemp -d -- "$LOG_BASE/${STAMP}-${SAFE_NAME}-$$.XXXXXX")" ||
-    die "無法建立證據目錄"
-
-exec > >(tee -a "$LOG_DIR/session.log") 2>&1
+LOG_DIR="$(mktemp -d --tmpdir "zfs-destroy-ns.XXXXXX")" || die "無法建立暫存工作目錄"
+cleanup_tmp() { [[ -n "${LOG_DIR:-}" && -d "$LOG_DIR" ]] && rm -rf -- "$LOG_DIR" 2>/dev/null || true; }
+trap cleanup_tmp EXIT
 
 # ------------------------------------------------------------
-# 4. Header and script backup
+# 4. Header
 # ------------------------------------------------------------
 
 section "ZFS-DESTROY-NS"
 echo "Time:     $(date --iso-8601=seconds)"
 echo "Host:     $(hostname)"
 echo "Target:   $TARGET"
-echo "Evidence: $LOG_DIR"
-
 echo
 echo "Native command:"
 print_command zfs destroy "${ARGS[@]}"
-
-[[ -f "$0" ]] || die "無法定位目前執行的腳本檔案"
-cp -- "$0" "$LOG_DIR/script.sh" || die "無法保存腳本副本"
-sha256sum "$LOG_DIR/script.sh" >"$LOG_DIR/script.sha256" || die "無法計算腳本 SHA256"
 
 # ------------------------------------------------------------
 # 5. Global and target evidence
@@ -955,7 +377,6 @@ fi
 if ((DRY_RUN_ONLY)); then
     section "DRY-RUN ONLY"
     echo "原始參數包含 -n，不會執行實際 destroy。"
-    echo "Evidence: $LOG_DIR"
     exit 0
 fi
 
@@ -976,7 +397,6 @@ if [[ -s "$INITIAL_UNMOUNT_PLAN" ]]; then
     print_namespace_unmount_plan "$INITIAL_UNMOUNT_PLAN"
     echo "注意：這會讓上述 namespace 內的程序失去該掛載路徑；不會停止或重啟服務。"
 fi
-echo "Evidence: $LOG_DIR"
 echo
 echo "輸入 DESTROY 才會繼續。"
 
@@ -1091,7 +511,6 @@ if [[ "$TEST_MODE" == "1" && "$TEST_UNMOUNT" != "1" ]]; then
     echo "TEST MODE: 未執行 nsenter/umount，也不執行 zfs destroy。"
     echo "如要只測試 namespace unmount、保留 dataset，使用："
     echo "SAVE_ZFS_DESTROY_TEST_MODE=1 SAVE_ZFS_DESTROY_TEST_UNMOUNT=1"
-    echo "Evidence: $LOG_DIR"
     exit 0
 fi
 
@@ -1182,124 +601,27 @@ if [[ "$TEST_MODE" == "1" ]]; then
     echo "PASS: all planned filesystems mounted=no and shares=off"
     echo "PASS: destroy manifest unchanged after unmount"
     echo "TEST MODE: 不執行實際 zfs destroy；dataset 仍保留。"
-    echo "Evidence: $LOG_DIR"
     exit 0
 fi
 
 # ------------------------------------------------------------
 # 12. Execute the original native destroy command
-# ------------------------------------------------------------
-
-section "EXECUTE DESTROY"
-echo "Executing original native command:"
-print_command zfs destroy "${ARGS[@]}"
-
-if zfs destroy "${ARGS[@]}" >"$LOG_DIR/destroy-output.txt" 2>&1; then
-    DESTROY_RC=0
-else
-    DESTROY_RC=$?
-fi
-
-echo "Destroy exit status: $DESTROY_RC"
-if [[ -s "$LOG_DIR/destroy-output.txt" ]]; then
-    cat "$LOG_DIR/destroy-output.txt"
-fi
+run_destroy_and_verify
 
 # ------------------------------------------------------------
-# 13. Verify every object from the complete destroy manifest is absent
-# ------------------------------------------------------------
-
-section "POST-DESTROY VERIFICATION"
-
-declare -A POST_POOL_FILES=()
-pool_index=0
-
-for pool in "${MANIFEST_POOLS[@]}"; do
-    pool_index=$((pool_index + 1))
-    pool_file="$LOG_DIR/post-pool-${pool_index}.txt"
-
-    if zfs list -H -r -t all -o name "$pool" >"$pool_file" 2>&1; then
-        POST_POOL_FILES["$pool"]="$pool_file"
-        echo "Pool inventory: $pool PASS"
-    else
-        POST_POOL_FILES["$pool"]=""
-        echo "WARNING: 無法讀取 pool inventory：$pool"
-        POST_DESTROY_OK=0
-    fi
-
-done
-
-while IFS=$'\t' read -r name expected_guid expected_type; do
-    base="${name%%@*}"
-    pool="${base%%/*}"
-    pool_file="${POST_POOL_FILES[$pool]-}"
-
-    if [[ -z "$pool_file" || ! -f "$pool_file" ]]; then
-        echo "WARN: 無法確認物件是否已刪除：$name"
-        POST_DESTROY_OK=0
-    elif grep -Fxq -- "$name" "$pool_file"; then
-        echo "WARNING: Object still exists: $name"
-        POST_DESTROY_OK=0
-    else
-        echo "PASS: Object no longer exists: $name"
-    fi
-done <"$DESTROY_MANIFEST_FILE"
-
-for pool in "${MANIFEST_POOLS[@]}"; do
-    capture_optional "post-${pool//\//_}-pool-status.txt" zpool status -vP "$pool"
-done
 
 # ------------------------------------------------------------
-# 14. Final report and success-only evidence cleanup
+# 14. Final report
 # ------------------------------------------------------------
 
 section "FINISHED"
 echo "Finished: $(date --iso-8601=seconds)"
 echo "Destroy exit status: $DESTROY_RC"
-
 if ((DESTROY_RC == 0 && POST_DESTROY_OK == 1)); then
     echo "PASS: destroy manifest 中全部 $DESTROY_COUNT 個物件均已確認不存在"
-
-    if [[ "${SAVE_ZFS_DESTROY_KEEP_LOG:-0}" == "1" ]]; then
-        echo "Log preserved by SAVE_ZFS_DESTROY_KEEP_LOG=1"
-        echo "Evidence: $LOG_DIR"
-        exit 0
-    fi
-
-    # The directory was created by mktemp under the canonical LOG_BASE.
-    case "$LOG_DIR" in
-        "$LOG_BASE"/*) ;;
-        *)
-            echo "ERROR: 證據目錄不在允許的根目錄下，拒絕刪除"
-            echo "Evidence: $LOG_DIR"
-            exit 1
-            ;;
-    esac
-
-    [[ -d "$LOG_DIR" && ! -L "$LOG_DIR" ]] || {
-        echo "ERROR: 證據目錄狀態異常，拒絕刪除"
-        echo "Evidence: $LOG_DIR"
-        exit 1
-    }
-
-    echo "Destroy 成功，正在移除本次證據目錄。"
-    if rm -rf --one-file-system -- "$LOG_DIR"; then
-        echo "PASS: 本次 log 已清除"
-        exit 0
-    else
-        echo "WARNING: log 清除失敗"
-        echo "Evidence: $LOG_DIR"
-        exit 1
-    fi
+    exit 0
 else
-    echo "WARNING: destroy 失敗或未能確認全部計畫物件已刪除，保留證據。"
-    echo "Evidence: $LOG_DIR"
-
-    if ((DESTROY_RC != 0)); then
-        exit "$DESTROY_RC"
-    fi
-
-    # Native destroy returned success, but post-destroy verification failed.
+    echo "WARNING: destroy 失敗或未能確認全部計畫物件已刪除。"
+    ((DESTROY_RC != 0)) && exit "$DESTROY_RC"
     exit 1
 fi
-

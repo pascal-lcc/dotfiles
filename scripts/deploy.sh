@@ -1,6 +1,7 @@
 #!/bin/bash
 
 # --- 顏色定義 ---
+RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 NC='\033[0m'
@@ -32,7 +33,7 @@ cleanup() {
     fi
 
     # 2. 重置終端機狀態
-    stty sane
+    stty sane </dev/tty 2>/dev/null || stty sane 2>/dev/null || true
 
     # 3. 如果是正常結束，通常不需要 sudo -k (除非你希望下次立刻又要密碼)
     # sudo -k
@@ -126,9 +127,6 @@ init_windows_env() {
     echo "WIN_PS       : $WIN_PS"
     echo "PS_WINPATH       : $PS_WINPATH"
 }
-
-GREEN='\033[0;32m'
-NC='\033[0m' # No Color
 
 echo -e "${GREEN}[Detecting]${NC} Windows environment..."
 init_windows_env
@@ -401,7 +399,6 @@ deploy_neovim_stable() {
     fi
 
     # 5. 更新連結 (Link Switching)
-    # 檢查目前 link 指向哪裡，如果不是指向最新版才更新
     local current_link=$(readlink -f "$LINK_PATH" 2>/dev/null)
     if [ "$current_link" != "$TARGET_APPIMAGE" ]; then
         echo "🔗 Switching symlink to $remote_tag"
@@ -410,33 +407,30 @@ deploy_neovim_stable() {
     else
         echo "✨ $LINK_PATH is already pointing to $remote_tag."
     fi
+
+    # 6. 自動清理舊版本，僅保留最新 3 份 stable AppImage
+    local keep_count=3
+    local active_target=$(readlink -f "$LINK_PATH" 2>/dev/null || true)
+    local -a releases=()
+    while IFS= read -r file; do
+        [ -n "$file" ] && releases+=("$file")
+    done < <(ls -1t "$BASE_DIR"/nvim-v*.appimage 2>/dev/null || true)
+
+    local total=${#releases[@]}
+    if ((total > keep_count)); then
+        local idx old_file
+        for ((idx = keep_count; idx < total; idx++)); do
+            old_file="${releases[idx]}"
+            if [ -n "$active_target" ] && [ "$old_file" = "$active_target" ]; then
+                continue
+            fi
+            echo "🧹 Removing old Neovim release: $old_file"
+            sudo rm -f "$old_file"
+        done
+    fi
 }
 
 deploy_neovim_nightly() {
-    deploy_neovim_nightly() {
-        echo "--- [Nightly] Neovim 0.12 Versioned ---"
-
-        local arch=$(uname -m)
-        local nvim_arch="x86_64"
-        [[ "$arch" == "aarch64" ]] && nvim_arch="arm64"
-
-        local BASE_DIR="/opt/nvim-releases"
-        local LINK_PATH="/usr/local/bin/nvim"
-        local DATE_TAG=$(date +%Y%m%d)
-        local TARGET_APPIMAGE="$BASE_DIR/nvim-nightly-${DATE_TAG}.appimage"
-
-        # 1. 檢查今日版是否已下載
-        if [ ! -f "$TARGET_APPIMAGE" ]; then
-            echo "🚀 Downloading today's Nightly (0.12-dev)..."
-            local download_url="https://github.com/neovim/neovim/releases/download/nightly/nvim-linux-${nvim_arch}.appimage"
-            sudo curl -fLo "$TARGET_APPIMAGE" "$download_url"
-            sudo chmod +x "$TARGET_APPIMAGE"
-        fi
-
-        # 2. 切換連結
-        sudo ln -sf "$TARGET_APPIMAGE" "$LINK_PATH"
-        echo "✅ Switched to Nightly ($DATE_TAG)"
-    }
     echo "--- [Nightly] Neovim 0.12 Versioned ---"
 
     local arch=$(uname -m)
@@ -448,7 +442,6 @@ deploy_neovim_nightly() {
     local DATE_TAG=$(date +%Y%m%d)
     local TARGET_APPIMAGE="$BASE_DIR/nvim-nightly-${DATE_TAG}.appimage"
 
-    # 1. 檢查今日版是否已下載
     if [ ! -f "$TARGET_APPIMAGE" ]; then
         echo "🚀 Downloading today's Nightly (0.12-dev)..."
         local download_url="https://github.com/neovim/neovim/releases/download/nightly/nvim-linux-${nvim_arch}.appimage"
@@ -456,9 +449,8 @@ deploy_neovim_nightly() {
         sudo chmod +x "$TARGET_APPIMAGE"
     fi
 
-    # 2. 切換連結
     sudo ln -sf "$TARGET_APPIMAGE" "$LINK_PATH"
-    echo "Switched to Nightly ($DATE_TAG)"
+    echo "✅ Switched to Nightly ($DATE_TAG)"
 }
 
 # 升級版 GitHub Fallback 安裝器
@@ -541,7 +533,7 @@ install_from_github() {
 deploy_linux_apps() {
     echo "--- Checking Linux Packages ---"
     local apps=(
-        "git" "zoxide" "fzf" "ripgrep" "tmux" "zsh" "fuse3"
+        "git" "zoxide" "fzf" "ripgrep" "tmux" "zsh" "fuse3" "util-linux"
         "rsync" "curl" "unzip" "jq" "poppler-utils"
         "imagemagick" "ffmpeg" "p7zip-full" "fd-find" "gh"
         "chafa" "lazygit" "fastfetch" "gettext"
@@ -709,15 +701,30 @@ deploy_linux_apps() {
 
     if ! command -v eza >/dev/null 2>&1; then
         echo "Installing eza (modern ls)..."
-        # 這是 Debian/Ubuntu 的官方推薦安裝方式（處理 GPG key 與 repo）
-        sudo mkdir -p /etc/apt/keyrings
-        wget -qO- https://raw.githubusercontent.com/eza-community/eza/main/deb.asc | sudo gpg --dearmor -o /etc/apt/keyrings/gierens.gpg
-        echo "deb [signed-by=/etc/apt/keyrings/gierens.gpg] http://deb.gierens.de stable main" | sudo tee /etc/apt/sources.list.d/gierens.list
-        sudo chmod 644 /etc/apt/keyrings/gierens.gpg /etc/apt/sources.list.d/gierens.list
-        sudo apt update
-        sudo apt install -y eza
-    fi
+        local eza_url
+        eza_url=$(curl -fsSL "https://api.github.com/repos/eza-community/eza/releases/latest" |
+            grep -oP '"browser_download_url": "\K[^"]*x86_64-unknown-linux-gnu\.tar\.gz' |
+            head -n 1)
 
+        if [ -n "$eza_url" ]; then
+            if curl -fLo /tmp/eza.tar.gz "$eza_url"; then
+                tar -xzf /tmp/eza.tar.gz -C /tmp/
+                if [ -f /tmp/eza ]; then
+                    sudo install -m 755 /tmp/eza /usr/local/bin/eza
+                    rm -f /tmp/eza
+                elif [ -f /tmp/./eza ]; then
+                    sudo install -m 755 /tmp/./eza /usr/local/bin/eza
+                    rm -f /tmp/./eza
+                fi
+                rm -f /tmp/eza.tar.gz
+                echo "Successfully installed eza!"
+            else
+                echo "Error: eza download failed!"
+            fi
+        else
+            echo "Error: Could not retrieve eza download URL."
+        fi
+    fi
 }
 
 deploy_wsl_conf() {
@@ -778,23 +785,6 @@ link_config() {
     fi
 
     safe_link "$source_path" "$target_path"
-    return
-    # 2. 處理現有的目標檔案/目錄
-    if [ -L "$target_path" ]; then
-        # 如果是 Symbolic Link，直接移除
-        echo "🔗 Removing existing symbolic link..."
-        rm "$target_path"
-    elif [ -d "$target_path" ] || [ -f "$target_path" ]; then
-        # 如果是真實目錄或檔案，進行備份
-        local backup="${target_path}_backup_$(date +%Y%m%d_%H%M%S)"
-        echo "📦 Found real directory/file. Backing up to: $backup"
-        mv "$target_path" "$backup"
-    fi
-
-    # 3. 建立連結
-    # 使用 ln -s <來源實體路徑> <目標連結路徑>
-    ln -s "$source_path" "$target_path"
-    echo "✅ Linked $name to $target_path"
 }
 
 # 輔助函式：確保 Link 的冪等性
@@ -983,48 +973,141 @@ deploy_zsh_config() {
 deploy_node_via_fnm() {
     echo "--- Checking Node.js Environment (via fnm) ---"
 
-    set +e
-
-    # 1. 建立通用個人 bin 目錄 (確保 ~/.local/bin 存在)
     mkdir -p "$HOME/.local/bin"
 
-    # 2. 檢查並安裝 fnm
     if [ ! -d "$HOME/.local/share/fnm" ] && ! command -v fnm >/dev/null 2>&1; then
         echo "Installing fnm (Fast Node Manager)..."
-        curl -fsSL https://fnm.vercel.app/install | bash
+        curl -fsSL https://fnm.vercel.app/install | bash || return 0
     else
         echo "fnm is already installed."
     fi
 
-    # 3. 匯入 PATH 並初始化 fnm
     export PATH="$HOME/.local/share/fnm:$PATH"
     if command -v fnm >/dev/null 2>&1; then
-        eval "$(fnm env --shell bash)"
+        eval "$(fnm env --shell bash)" || return 0
     else
         echo "Error: fnm 載入失敗，跳過 Node.js 安裝。"
-        set -e
         return 0
     fi
 
-    # 4. 安裝 Node.js LTS 並設為預設
-    echo "Installing Node.js LTS version via fnm..."
-    fnm install --lts
-    fnm default lts-latest
-    fnm use lts-latest
+    local -a before_vers=()
+    while IFS= read -r ver; do
+        [ -n "$ver" ] && before_vers+=("$ver")
+    done < <(
+        fnm list 2>/dev/null |
+            grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' |
+            awk '!seen[$0]++' |
+            sort -Vr
+    )
 
-    # 5. 將 fnm 的當前 node/npm 硬連結到 ~/.local/bin 作為安全防禦 (針對非 interactive shell)
+    local remote_lts=""
+    remote_lts="$(
+        fnm list-remote --lts 2>/dev/null |
+            grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' |
+            tail -n 1 |
+            tr -d '[:space:]'
+    )"
+
+    local current_default
+    current_default="$(fnm list 2>/dev/null | awk '/default/ {print $2}' | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)"
+
+    if ((${#before_vers[@]} == 0)); then
+        echo "No local Node.js found. Installing LTS via fnm..."
+        fnm install --lts || true
+        fnm default lts-latest || true
+        fnm use lts-latest || true
+    elif [ -n "$remote_lts" ] && printf '%s\n' "${before_vers[@]}" | grep -qx "$remote_lts"; then
+        echo "Latest LTS ($remote_lts) is already installed. Skipping re-install."
+        if [ -n "$current_default" ] && [ "$current_default" != "$remote_lts" ]; then
+            fnm default "$remote_lts" || true
+        fi
+        fnm use "$remote_lts" || true
+    else
+        echo "Installing Node.js LTS version via fnm..."
+        fnm install --lts || true
+        fnm default lts-latest || true
+        fnm use lts-latest || true
+    fi
+
+    current_default="$(fnm list 2>/dev/null | awk '/default/ {print $2}' | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)"
+
+    local -a after_vers=()
+    while IFS= read -r ver; do
+        [ -n "$ver" ] && after_vers+=("$ver")
+    done < <(
+        fnm list 2>/dev/null |
+            grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' |
+            awk '!seen[$0]++' |
+            sort -Vr
+    )
+
+    local keep_count=3
+    local total=${#after_vers[@]}
+
+    if ((total > keep_count)); then
+        local active_keep="${current_default:-${after_vers[0]:-}}"
+        local -a to_remove=()
+        local idx ver choice
+
+        echo ""
+        echo "[!] 偵測到目前共有 $total 個 Node 版本（超過保留上限 $keep_count 份）："
+        for ver in "${after_vers[@]}"; do
+            echo "      - $ver"
+        done
+        echo "    請選擇處理方式："
+        echo "      1) 移除所有舊的（只留目前需要的：$active_keep）"
+        echo "      2) 只保留最後 3 份內"
+        echo "      3) 全部保留"
+        printf "請輸入選項 [1/2/3，預設 2]: "
+        read -r choice
+        choice="${choice:-2}"
+
+        case "$choice" in
+        1)
+            for ver in "${after_vers[@]}"; do
+                if [[ -n "$active_keep" && "$ver" == "$active_keep" ]]; then
+                    continue
+                fi
+                to_remove+=("$ver")
+            done
+            ;;
+        2)
+            for ((idx = keep_count; idx < total; idx++)); do
+                ver="${after_vers[idx]}"
+                if [[ -n "$active_keep" && "$ver" == "$active_keep" ]]; then
+                    continue
+                fi
+                to_remove+=("$ver")
+            done
+            ;;
+        3 | *)
+            echo "已選擇全部保留，不移除舊版本。"
+            ;;
+        esac
+
+        if ((${#to_remove[@]} > 0)); then
+            echo "即將移除以下版本："
+            for ver in "${to_remove[@]}"; do
+                echo "  - $ver"
+            done
+            for ver in "${to_remove[@]}"; do
+                echo "正在移除 $ver ..."
+                fnm uninstall "$ver" || true
+            done
+            echo "✅ 已完成版本清理。"
+        fi
+    fi
+
     local fnm_node_path
-    fnm_node_path=$(fnm current 2>/dev/null)
+    fnm_node_path=$(fnm current 2>/dev/null || true)
 
     if [ -n "$fnm_node_path" ]; then
         echo "Node.js ($fnm_node_path) is now set as default via fnm."
-        echo "   node path: $(which node)"
-        echo "   npm path:  $(which npm)"
+        echo "   node path: $(command -v node 2>/dev/null || echo 'N/A')"
+        echo "   npm path:  $(command -v npm 2>/dev/null || echo 'N/A')"
     else
         echo "Warning: fnm 切換失敗。"
     fi
-
-    set -e
 }
 
 check_and_install_zfs
