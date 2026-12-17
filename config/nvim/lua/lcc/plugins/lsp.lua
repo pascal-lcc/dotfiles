@@ -39,6 +39,7 @@ vim.pack.add({
 }, {
     load = function(plug_data)
         if plug_data.spec.name ~= "mason.nvim" then return end
+        pcall(function() require("lcc.java").setup() end)
         local original_notify = vim.notify
         -- 🌟 加上這行註解，直接讓下一行的 LSP 警告消音
         ---@diagnostic disable-next-line: duplicate-set-field
@@ -67,12 +68,6 @@ vim.pack.add({
             -- 🚀 新增 Bash / Shell
             sh = { lsp_pkg = "bash-language-server", lsp_name = "bashls", formatter = "shfmt" },
 
-            -- 🚀 新增 Java
-            java = {
-                lsp_pkg = "jdtls",
-                lsp_name = "jdtls",
-                formatter = "google-java-format",
-            },
         }
 
         -- 自動解析出所有的 FileType 監聽與 Mason 下載清單

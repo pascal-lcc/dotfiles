@@ -40,11 +40,43 @@ bash <(curl -s https://raw.githubusercontent.com/pascal-lcc/dotfiles/main/script
 ```
 
 ### 5. 🔄 Update WSL PVE & ZFS Kernel (Advanced)
-If you already have your PVE WSL environment set up and want to check, download, and update to the latest custom ZFS-enabled Linux kernel and modules, run the following command in an PowerShell:
+If you already have your PVE WSL environment set up and want to check, download, and update to the latest custom ZFS-enabled Linux kernel and modules, run the following command in PowerShell:
 
 ```powershell
-$scriptPath = "$env:TEMP\Update-PveZfsWslKernel.ps1"; Invoke-RestMethod -Uri "https://raw.githubusercontent.com/pascal-lcc/dotfiles/main/scripts/wsl/kernel/Update-PveZfsWslKernel.ps1" -OutFile $scriptPath; & $scriptPath; Remove-Item $scriptPath -Force
+$scriptPath = "$env:TEMP\Update-PveZfsWslKernel.ps1"; $scriptUrl = "https://raw.githubusercontent.com/pascal-lcc/dotfiles/main/scripts/wsl/kernel/Update-PveZfsWslKernel.ps1?v=$([DateTime]::UtcNow.Ticks)"; Invoke-RestMethod -Uri $scriptUrl -OutFile $scriptPath; try { & $scriptPath } finally { Remove-Item $scriptPath -Force -ErrorAction SilentlyContinue }
 ```
+
+#### Common Examples
+```powershell
+$scriptPath = "$env:TEMP\Update-PveZfsWslKernel.ps1"
+$scriptUrl = "https://raw.githubusercontent.com/pascal-lcc/dotfiles/main/scripts/wsl/kernel/Update-PveZfsWslKernel.ps1?v=$([DateTime]::UtcNow.Ticks)"
+try {
+    Invoke-RestMethod -Uri $scriptUrl -OutFile $scriptPath
+
+    # Keep previous bzImage and module archives for testing or rollback
+    & $scriptPath -KeepOldKernels
+
+    # Pin to a specific Release tag
+    & $scriptPath -Tag v6.18.64.2 -KeepOldKernels
+
+    # Install modules only into the target WSL2 distro
+    & $scriptPath -DistroName pve -ModuleScope TargetOnly
+} finally {
+    Remove-Item $scriptPath -Force -ErrorAction SilentlyContinue
+}
+```
+
+| Parameter | Default | Description |
+| --- | --- | --- |
+| `-GitHubRepo <owner/repo>` | `pascal-lcc/dotfiles` | Source repository hosting kernel Releases |
+| `-DistroName <name>` | `pve` | Primary ZFS/PVE WSL2 distro for userland checks |
+| `-Tag <vX.Y.Z>` | *(latest)* | Download a specific Release tag instead of latest |
+| `-ModuleScope All\|TargetOnly` | `All` | Install modules into all WSL2 distros or only the target distro |
+| `-KeepOldKernels` | `off` | Keep previous `bzImage-*` and `module-*.tgz` files in the runtime directory |
+| `-AutoShutdown` | `off` | Run `wsl --shutdown` automatically when changes occur |
+| `-Help` | `off` | Show usage help |
+
+**Local build deployment:** Local kernel builds live under `~/build-kernel/linux-msft-wsl-*`. To deploy or inspect local builds without a GitHub Release, run `./scripts/wsl/kernel/setup-kernel.sh --status` inside WSL2.
 
 ### 6. 🪟 Setup RDP Wrapper for Windows (Remote Desktop)
 If you need to enable concurrent multi-session Remote Desktop on Windows using RDP Wrapper and automatically download and apply the latest configuration (`rdpwrap.ini`), run the following command in an **Administrator PowerShell**:
