@@ -51,8 +51,10 @@ elif [ "$sh" = "zsh" ]; then
 fi
 
 if [[ -n "$SSH_CONNECTION" ]]; then
-    # 1. 強制修復 TERM，否則 chafa/yazi 甚至不會嘗試噴顏色
-    export TERM=xterm-256color
+    # 只在 TERM 未設定或過於陽春時補上預設值，避免蓋掉 tmux-256color 等既有 TERM
+    if [[ -z "$TERM" || "$TERM" == "dumb" || "$TERM" == "unknown" ]]; then
+        export TERM=xterm-256color
+    fi
     export COLORTERM=truecolor
     # 2. 既然 env 沒了，我們改用「肉眼」偵測 (也就是我們之前試的)
     # 因為 printf 控制碼不會被 SSH 的 AcceptEnv 擋住
@@ -70,10 +72,9 @@ if [ "$TERM_PROGRAM" = "WezTerm" ]; then
 fi
 
 if [[ "$WEZTERM_PANE" != "" ]]; then
-    stty -echo
-    # 這裡是複用模式下的保護邏輯
-    export TERM=xterm-256color
-    stty echo
+    if [[ -z "$TERM" || "$TERM" == "dumb" || "$TERM" == "unknown" ]]; then
+        export TERM=xterm-256color
+    fi
 fi
 
 # === 2. 基礎別名 (Aliases) ===
@@ -106,15 +107,16 @@ if [ "$TERM_PROGRAM" = "WezTerm" ]; then
 fi
 
 if [[ "$WEZTERM_PANE" != "" ]]; then
-    stty -echo
-    # 這裡是複用模式下的保護邏輯
-    export TERM=xterm-256color
-    stty echo
+    if [[ -z "$TERM" || "$TERM" == "dumb" || "$TERM" == "unknown" ]]; then
+        export TERM=xterm-256color
+    fi
 fi
 
 if [[ -n "$SSH_CONNECTION" ]]; then
-    # 1. 強制修復 TERM，否則 chafa/yazi 甚至不會嘗試噴顏色
-    export TERM=xterm-256color
+    # 只在 TERM 未設定或過於陽春時補上預設值，避免蓋掉 tmux-256color 等既有 TERM
+    if [[ -z "$TERM" || "$TERM" == "dumb" || "$TERM" == "unknown" ]]; then
+        export TERM=xterm-256color
+    fi
     export COLORTERM=truecolor
 
     # 2. 既然 env 沒了，我們改用「肉眼」偵測 (也就是我們之前試的)
