@@ -487,23 +487,58 @@ if ($HasModule -and (Test-Path -LiteralPath $TargetModulePath)) {
         $dName = $target.Name
         $wasStopped = ($target.State -eq "Stopped")
 
-        wsl.exe -d $dName -u root test -d "/lib/modules/$pkgVer"
+        wsl.exe -d $dName -u root test -f "/lib/modules/$pkgVer/modules.dep"
         if ($LASTEXITCODE -ne 0) {
+            if ($pkgVer -notmatch '^[0-9A-Za-z._+-]+$') {
+                Write-Host "[-] 不合法的核心模組版本名稱：$pkgVer" -ForegroundColor Red
+                exit 1
+            }
             Write-Host "[*] [$dName] 正在透過 Stdin 安裝模組至 /lib/modules/$pkgVer ..." -ForegroundColor Cyan
-            cmd.exe /c "type `"$TargetModulePath`" | wsl.exe -d `"$dName`" -u root sh -c `"export PATH=/usr/local/sbin:/usr/sbin:/sbin:`$PATH && mkdir -p /lib/modules && tar --no-same-owner -xzf - -C /lib/modules && depmod -a '$pkgVer'`""
-            if ($LASTEXITCODE -ne 0) {
-                Write-Host "[-] [$dName] 模組解壓或 depmod 失敗。" -ForegroundColor Red
+            $wslExe = Join-Path $env:SystemRoot "System32\wsl.exe"
+            if (-not (Test-Path -LiteralPath $wslExe)) { $wslExe = "wsl.exe" }
+            $remoteCmd = "export PATH=/usr/local/sbin:/usr/sbin:/sbin:`$PATH && mkdir -p /lib/modules && tar --no-same-owner -xzf - -C /lib/modules && depmod -a '$pkgVer'"
+            $safeDistroArg = if ($dName -match '\s') { '"' + $dName + '"' } else { $dName }
+
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = $wslExe
+            $psi.Arguments = "-d $safeDistroArg -u root --exec sh -c `"$remoteCmd`""
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardInput = $true
+
+            $proc = $null
+            $fs = $null
+            $installExit = 1
+            try {
+                $proc = [System.Diagnostics.Process]::Start($psi)
+                $fs = [System.IO.File]::OpenRead($TargetModulePath)
+                try {
+                    $fs.CopyTo($proc.StandardInput.BaseStream)
+                    $proc.StandardInput.BaseStream.Flush()
+                } catch [System.IO.IOException] {
+                    # wsl.exe 提前退出時交由後方 ExitCode 報錯
+                } finally {
+                    $proc.StandardInput.BaseStream.Close()
+                }
+                $proc.WaitForExit()
+                $installExit = $proc.ExitCode
+            } finally {
+                if ($null -ne $fs) { $fs.Dispose() }
+                if ($null -ne $proc) { $proc.Dispose() }
+            }
+
+            if ($installExit -ne 0) {
+                Write-Host "[-] [$dName] 模組解壓或 depmod 失敗 (exit=$installExit)。" -ForegroundColor Red
                 exit 1
             }
             Write-Host "[+] [$dName] 核心模組 $pkgVer 安裝完成。" -ForegroundColor Green
             $NeedWslRestart = $true
         } else {
-            Write-Host "[+] [$dName] 已存在 /lib/modules/$pkgVer，略過。" -ForegroundColor Yellow
+            Write-Host "[+] [$dName] 已存在 /lib/modules/$pkgVer/modules.dep，略過。" -ForegroundColor Yellow
         }
 
         # 若該發行版原本是 Stopped 且暫不執行全機 wsl --shutdown，可先維持不額外常駐
         if ($wasStopped -and (-not $NeedWslRestart)) {
-            wsl.exe --terminate $dName 2>$null
+            wsl.exe --terminate $dName *> $null
         }
     }
 }
@@ -584,9 +619,38 @@ else
 fi
 '@
 
-$postCheckScript | wsl.exe -d $DistroName -u root bash -c "tr -d '\r' | bash -s"
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "[-] [$DistroName] 檢查工具或設定 nfs-blkmap.service 時發生錯誤。" -ForegroundColor Red
+$wslExe = Join-Path $env:SystemRoot "System32\wsl.exe"
+if (-not (Test-Path -LiteralPath $wslExe)) { $wslExe = "wsl.exe" }
+$safeDistroArg = if ($DistroName -match '\s') { '"' + $DistroName + '"' } else { $DistroName }
+$cleanPostScript = ($postCheckScript.TrimStart([char]0xFEFF) -replace "`r`n", "`n") + "`n"
+$utf8NoBomBytes = (New-Object System.Text.UTF8Encoding($false)).GetBytes($cleanPostScript)
+
+$psiPost = New-Object System.Diagnostics.ProcessStartInfo
+$psiPost.FileName = $wslExe
+$psiPost.Arguments = "-d $safeDistroArg -u root --exec bash -s"
+$psiPost.UseShellExecute = $false
+$psiPost.RedirectStandardInput = $true
+
+$postProc = $null
+$postExit = 1
+try {
+    $postProc = [System.Diagnostics.Process]::Start($psiPost)
+    try {
+        $postProc.StandardInput.BaseStream.Write($utf8NoBomBytes, 0, $utf8NoBomBytes.Length)
+        $postProc.StandardInput.BaseStream.Flush()
+    } catch [System.IO.IOException] {
+        # wsl.exe 提前退出時交由後方 ExitCode 報錯
+    } finally {
+        $postProc.StandardInput.BaseStream.Close()
+    }
+    $postProc.WaitForExit()
+    $postExit = $postProc.ExitCode
+} finally {
+    if ($null -ne $postProc) { $postProc.Dispose() }
+}
+
+if ($postExit -ne 0) {
+    Write-Host "[-] [$DistroName] 檢查工具或設定 nfs-blkmap.service 時發生錯誤 (exit=$postExit)。" -ForegroundColor Red
     exit 1
 }
 
