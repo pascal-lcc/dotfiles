@@ -548,6 +548,7 @@ Write-Host "[*] 檢查主要目標 [$DistroName] 內的 ZFS / ipset 工具與 nf
 $postCheckScript = @'
 #!/usr/bin/env bash
 set -euo pipefail
+export PATH="/usr/local/sbin:/usr/sbin:/sbin:$PATH"
 
 # 1. 檢查並安裝必要使用者空間工具 (ZFS 工具 + ipset)
 MISSING_PKGS=()
@@ -624,25 +625,18 @@ if (-not (Test-Path -LiteralPath $wslExe)) { $wslExe = "wsl.exe" }
 $safeDistroArg = if ($DistroName -match '\s') { '"' + $DistroName + '"' } else { $DistroName }
 $cleanPostScript = ($postCheckScript.TrimStart([char]0xFEFF) -replace "`r`n", "`n") + "`n"
 $utf8NoBomBytes = (New-Object System.Text.UTF8Encoding($false)).GetBytes($cleanPostScript)
+$postB64 = [Convert]::ToBase64String($utf8NoBomBytes)
 
 $psiPost = New-Object System.Diagnostics.ProcessStartInfo
 $psiPost.FileName = $wslExe
-$psiPost.Arguments = "-d $safeDistroArg -u root --exec bash -s"
+$psiPost.Arguments = "-d $safeDistroArg -u root --exec sh -c `"printf '%s' '$postB64' | base64 -d | bash -s`""
 $psiPost.UseShellExecute = $false
-$psiPost.RedirectStandardInput = $true
+$psiPost.CreateNoWindow = $true
 
 $postProc = $null
 $postExit = 1
 try {
     $postProc = [System.Diagnostics.Process]::Start($psiPost)
-    try {
-        $postProc.StandardInput.BaseStream.Write($utf8NoBomBytes, 0, $utf8NoBomBytes.Length)
-        $postProc.StandardInput.BaseStream.Flush()
-    } catch [System.IO.IOException] {
-        # wsl.exe 提前退出時交由後方 ExitCode 報錯
-    } finally {
-        $postProc.StandardInput.BaseStream.Close()
-    }
     $postProc.WaitForExit()
     $postExit = $postProc.ExitCode
 } finally {
