@@ -38,6 +38,7 @@ vim.pack.add({
     { src = "https://github.com/neovim/nvim-lspconfig" },
 }, {
     load = function(plug_data)
+        if plug_data.spec.name ~= "mason.nvim" then return end
         local original_notify = vim.notify
         -- 🌟 加上這行註解，直接讓下一行的 LSP 警告消音
         ---@diagnostic disable-next-line: duplicate-set-field
