@@ -22,7 +22,7 @@ git clone --recursive https://github.com/pascal-lcc/dotfiles.git ~/.dotfiles
 If you want to deploy a professional-grade Proxmox VE environment with ZFS storage directly on Windows WSL2 without manually cloning the repository, run the following command in an PowerShell:
 
 ```powershell
-iex (irm "https://raw.githubusercontent.com/pascal-lcc/dotfiles/main/scripts/build-wsl-zfs-pve/Install-PveZfs.ps1")
+iex (irm "https://raw.githubusercontent.com/pascal-lcc/dotfiles/main/scripts/wsl/pve/Install-PveZfs.ps1")
 ```
 
 ### 3. 🚀 Windows 11 Dotfiles Quick Setup (No Git Required)
@@ -43,7 +43,7 @@ bash <(curl -s https://raw.githubusercontent.com/pascal-lcc/dotfiles/main/script
 If you already have your PVE WSL environment set up and want to check, download, and update to the latest custom ZFS-enabled Linux kernel and modules, run the following command in an PowerShell:
 
 ```powershell
-$scriptPath = "$env:TEMP\Update-PveZfsWslKernel.ps1"; Invoke-RestMethod -Uri "https://raw.githubusercontent.com/pascal-lcc/dotfiles/main/scripts/build-wsl-zfs-pve/Update-PveZfsWslKernel.ps1" -OutFile $scriptPath; & $scriptPath; Remove-Item $scriptPath -Force
+$scriptPath = "$env:TEMP\Update-PveZfsWslKernel.ps1"; Invoke-RestMethod -Uri "https://raw.githubusercontent.com/pascal-lcc/dotfiles/main/scripts/wsl/kernel/Update-PveZfsWslKernel.ps1" -OutFile $scriptPath; & $scriptPath; Remove-Item $scriptPath -Force
 ```
 
 ### 6. 🪟 Setup RDP Wrapper for Windows (Remote Desktop)

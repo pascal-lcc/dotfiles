@@ -181,7 +181,7 @@ function install_pve_and_tools() {
     apt-get install -y postfix open-iscsi chrony proxmox-ve --no-install-recommends
 
     # ZFS 實驗與壓縮工具
-    apt-get install -y zfsutils-linux lz4 xz-utils
+    apt-get install -y zfsutils-linux lz4 xz-utils ipset
 }
 
 function cleanup_unwanted_packages() {
@@ -267,6 +267,9 @@ EOF
 
     systemctl restart lxcfs.service || true
     systemctl restart tmp.mount || true
+
+    systemctl disable --now nfs-blkmap.service || true
+    systemctl mask nfs-blkmap.service || true
 
     set -e
     echo "[+] 系統優化與資源限制設定完畢！"

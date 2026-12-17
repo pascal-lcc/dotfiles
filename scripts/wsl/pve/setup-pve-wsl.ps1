@@ -9,6 +9,12 @@ $pveInstDir  = "$targetDir\pve"
 $tarPath     = "$targetDir\pve_temp.tar"
 $shFullPath  = Join-Path $scriptDir "init-pve.sh"
 $updateScriptFullPath = Join-Path $scriptDir "Update-PveZfsWslKernel.ps1"
+if ($scriptDir -and -not (Test-Path -LiteralPath $updateScriptFullPath)) {
+    $fallbackKernelScript = Join-Path (Split-Path -Parent $scriptDir) "kernel\Update-PveZfsWslKernel.ps1"
+    if (Test-Path -LiteralPath $fallbackKernelScript) {
+        $updateScriptFullPath = $fallbackKernelScript
+    }
+}
 
 if (-not (Test-Path $targetDir)) {
     New-Item -Path $targetDir -ItemType Directory -Force | Out-Null
@@ -54,7 +60,7 @@ if ($wslExitCode -ne 0) {
         if (Test-Path $mainScriptPath) {$resumeCommand = "powershell -NoExit -ExecutionPolicy Bypass -File `"$mainScriptPath`""
         }
     }
-    if (-not $resumeCommand) {$resumeCommand = "powershell -NoExit -ExecutionPolicy Bypass -Command `"iex (irm 'https://raw.githubusercontent.com/pascal-lcc/dotfiles/main/scripts/build-wsl-zfs-pve/Install-PveZfs.ps1')`""
+    if (-not $resumeCommand) {$resumeCommand = "powershell -NoExit -ExecutionPolicy Bypass -Command `"iex (irm 'https://raw.githubusercontent.com/pascal-lcc/dotfiles/main/scripts/wsl/pve/Install-PveZfs.ps1')`""
     }
 
     # 寫入 Windows RunOnce 登錄檔

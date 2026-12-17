@@ -14,7 +14,7 @@ Write-Host "==================================================" -ForegroundColor
 Write-Host "    PVE WSL ZFS 遠端一鍵安裝與部署工具引導器" -ForegroundColor Cyan
 Write-Host "==================================================" -ForegroundColor Cyan
 
-$BaseUrl = "https://raw.githubusercontent.com/pascal-lcc/dotfiles/main/scripts/build-wsl-zfs-pve"
+$BaseUrl = "https://raw.githubusercontent.com/pascal-lcc/dotfiles/main/scripts/wsl"
 $TempDir = "$env:TEMP\PveZfsWslInstall"
 
 # 產生一個動態防快取的時間戳記 (Timestamp)
@@ -29,9 +29,14 @@ try {
     Write-Host "[*] 正在從 GitHub 下載最新安裝腳本..." -ForegroundColor Yellow
     # 2. 下載相依檔案 (加上 ?v= 參數強制避開 GitHub 快取)
     $Files = @("setup-pve-wsl.ps1", "init-pve.sh", "Update-PveZfsWslKernel.ps1")
+    $RemotePaths = @{
+        "setup-pve-wsl.ps1"          = "pve/setup-pve-wsl.ps1"
+        "init-pve.sh"                = "pve/init-pve.sh"
+        "Update-PveZfsWslKernel.ps1" = "kernel/Update-PveZfsWslKernel.ps1"
+    }
 
     foreach ($file in $Files) {
-        $fileUrl = "$BaseUrl/$file`?v=$cacheBuster"
+        $fileUrl = "$BaseUrl/$($RemotePaths[$file])`?v=$cacheBuster"
         $destPath = Join-Path $TempDir $file
         Write-Host "    - 下載: $file ..." -NoNewline
         try {

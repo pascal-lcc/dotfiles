@@ -530,13 +530,127 @@ install_from_github() {
     fi
 }
 
+_ver_lt() {
+    local a="$1" b="$2"
+    if command -v dpkg >/dev/null 2>&1; then
+        dpkg --compare-versions "$a" lt "$b"
+        return $?
+    fi
+    local oldest
+    oldest=$(printf '%s\n%s\n' "$a" "$b" | sort -V | head -n 1)
+    [ "$oldest" = "$a" ] && [ "$a" != "$b" ]
+}
+
+_install_tmux_from_source() {
+    echo "  -> 嘗試從原始碼建置安裝 tmux..."
+    install_pkg "build-essential" >/dev/null 2>&1 || true
+    install_pkg "libevent-dev" >/dev/null 2>&1 || true
+    install_pkg "libncurses-dev" >/dev/null 2>&1 || true
+    install_pkg "pkg-config" >/dev/null 2>&1 || true
+
+    local tarball_url workdir src_dir
+    tarball_url=$(curl -fsSL "https://api.github.com/repos/tmux/tmux/releases/latest" |
+        grep -oP '"browser_download_url": "\K[^"]*tmux-[0-9a-zA-Z._-]+\.tar\.gz' |
+        head -n 1 || true)
+
+    if [ -z "$tarball_url" ]; then
+        echo "  -> 無法取得 tmux 最新 release 壓縮檔。"
+        return 1
+    fi
+
+    workdir=$(mktemp -d /tmp/tmux-build.XXXXXX)
+    if curl -fL "$tarball_url" -o "$workdir/tmux.tar.gz" &&
+        tar -xzf "$workdir/tmux.tar.gz" -C "$workdir"; then
+        src_dir=$(find "$workdir" -maxdepth 1 -type d -name "tmux-*" | head -n 1)
+        if [ -n "$src_dir" ] &&
+            (cd "$src_dir" && ./configure --prefix=/usr/local && make -j"$(nproc 2>/dev/null || echo 2)" && sudo make install); then
+            hash -r 2>/dev/null || true
+            rm -rf "$workdir"
+            return 0
+        fi
+    fi
+
+    rm -rf "$workdir"
+    return 1
+}
+
+ensure_min_version_pkg() {
+    local cmd_name="$1"
+    local apt_pkg="$2"
+    local min_ver="$3"
+    local cur_ver=""
+
+    if command -v "$cmd_name" >/dev/null 2>&1; then
+        case "$cmd_name" in
+        tmux)
+            cur_ver=$(tmux -V 2>/dev/null | awk '{print $2}')
+            ;;
+        git)
+            cur_ver=$(git --version 2>/dev/null | awk '{print $3}')
+            ;;
+        esac
+    fi
+
+    if [ -z "$cur_ver" ]; then
+        install_pkg "$apt_pkg" >/dev/null 2>&1 || true
+        if command -v "$cmd_name" >/dev/null 2>&1; then
+            case "$cmd_name" in
+            tmux) cur_ver=$(tmux -V 2>/dev/null | awk '{print $2}') ;;
+            git) cur_ver=$(git --version 2>/dev/null | awk '{print $3}') ;;
+            esac
+        fi
+    fi
+
+    if [ -n "$cur_ver" ] && ! _ver_lt "$cur_ver" "$min_ver"; then
+        echo "  -> $cmd_name 版本 ($cur_ver) 已符合需求 (>= $min_ver)"
+        return 0
+    fi
+
+    echo "  -> $cmd_name 版本不足 (目前: ${cur_ver:-無}，需求: >= $min_ver)，嘗試升級..."
+
+    if [ "$cmd_name" = "git" ]; then
+        if [ -f /etc/lsb-release ] && grep -qi "ubuntu" /etc/lsb-release 2>/dev/null && command -v add-apt-repository >/dev/null 2>&1; then
+            sudo add-apt-repository -y ppa:git-core/ppa >/dev/null 2>&1 || true
+            sudo apt-get update -o Acquire::Retries=1 -o Acquire::http::Timeout=15 >/dev/null 2>&1 || true
+            install_pkg "git" >/dev/null 2>&1 || true
+        elif [ -f /etc/debian_version ] && command -v apt-get >/dev/null 2>&1; then
+            sudo apt-get update -o Acquire::Retries=1 -o Acquire::http::Timeout=15 >/dev/null 2>&1 || true
+            local codename=""
+            [ -r /etc/os-release ] && codename=$(. /etc/os-release && printf '%s' "${VERSION_CODENAME:-}")
+            if [ -n "$codename" ]; then
+                sudo apt-get install -y -t "${codename}-backports" git >/dev/null 2>&1 || install_pkg "git" >/dev/null 2>&1 || true
+            else
+                install_pkg "git" >/dev/null 2>&1 || true
+            fi
+        fi
+        cur_ver=$(git --version 2>/dev/null | awk '{print $3}')
+        if [ -n "$cur_ver" ] && ! _ver_lt "$cur_ver" "$min_ver"; then
+            echo "  -> git 已升級至 $cur_ver"
+            return 0
+        fi
+        echo "Warning: git 版本仍為 ${cur_ver:-無} (需求 >= $min_ver)，請視需要手動升級。"
+        return 0
+    fi
+
+    if [ "$cmd_name" = "tmux" ]; then
+        if _install_tmux_from_source; then
+            cur_ver=$(tmux -V 2>/dev/null | awk '{print $2}')
+            echo "  -> tmux 已建置安裝完成 (目前版本: ${cur_ver:-未知})"
+            return 0
+        fi
+        echo "Warning: tmux 無法自動升級至 $min_ver (目前: ${cur_ver:-無})。"
+        return 0
+    fi
+}
+
 deploy_linux_apps() {
     echo "--- Checking Linux Packages ---"
     local apps=(
         "git" "zoxide" "fzf" "ripgrep" "tmux" "zsh" "fuse3" "util-linux"
         "rsync" "curl" "unzip" "jq" "poppler-utils"
-        "imagemagick" "ffmpeg" "p7zip-full" "fd-find" "gh"
-        "chafa" "lazygit" "fastfetch" "gettext"
+        "imagemagick" "ffmpeg" "chafa"
+        "p7zip-full" "fd-find" "gh"
+        "lazygit" "fastfetch" "gettext"
         "python3" "python3-pip" "python3-venv"
     )
 
@@ -549,41 +663,47 @@ deploy_linux_apps() {
             echo "Found 'delta' in apt repository."
         else
             echo "Warning: Neither 'delta' nor 'git-delta' found in apt."
-            # 如果你真的很需要它，可以考慮用之前提過的手動下載 .deb 邏輯
         fi
     else
         apps+=("git-delta")
     fi
 
     if [ -f /etc/debian_version ]; then
-        # Ubuntu / Debian 叫 tree-sitter-cli
         apps+=("tree-sitter-cli")
     elif command -v brew >/dev/null 2>&1; then
-        # macOS Homebrew 叫 tree-sitter
         apps+=("tree-sitter")
     else
-        # Arch Linux (pacman) 或 Fedora (dnf) 通常直接叫 tree-sitter
         apps+=("tree-sitter")
     fi
 
     for app in "${apps[@]}"; do
-        # 將 tree-sitter-cli 在內部統一對齊為 tree-sitter 進行檢測
+        if [ "$app" = "tmux" ]; then
+            echo -n "[*] 正在檢查 tmux (>= 3.5a) ... "
+            echo ""
+            ensure_min_version_pkg "tmux" "tmux" "3.5a"
+            continue
+        fi
+
+        if [ "$app" = "git" ]; then
+            echo -n "[*] 正在檢查 git (>= 2.35.0) ... "
+            echo ""
+            ensure_min_version_pkg "git" "git" "2.35.0"
+            continue
+        fi
+
         local check_cmd="$app"
         [ "$app" = "tree-sitter-cli" ] && check_cmd="tree-sitter"
 
         echo -n "[*] 正在檢查 $app ... "
 
-        # 核心防禦：如果指令不存在，或者它是 tree-sitter 但「版本太舊不支援 build」
         if ! command -v "$check_cmd" >/dev/null 2>&1 ||
             { [ "$check_cmd" = "tree-sitter" ] && ! tree-sitter build --help >/dev/null 2>&1; }; then
 
-            # 特殊處理 A：fd-find 的指令名稱是 fdfind
             if [ "$app" = "fd-find" ] && command -v fdfind >/dev/null 2>&1; then
                 echo "  ->已安裝 (指令為 fdfind)"
                 continue
             fi
 
-            #  嘗試用系統包管理器安裝 (如果本來就有舊版，我們跳過此步，直接走 GitHub 升級)
             local apt_success=false
             if [ "$check_cmd" != "tree-sitter" ]; then
                 echo "  ->嘗試透過系統套件管理器安裝 $app..."
@@ -594,22 +714,18 @@ deploy_linux_apps() {
             fi
 
             if [ "$apt_success" = "false" ]; then
-
-                # 一行指令搞定 Tree-sitter 完美升級/安裝
                 if [ "$app" = "tree-sitter" ] || [ "$app" = "tree-sitter-cli" ]; then
                     echo "  -> 透過 GitHub 下載安裝 Tree-sitter..."
                     install_from_github "tree-sitter/tree-sitter" "tree-sitter" "gz" "gz_binary"
                     continue
                 fi
 
-                # 一行指令搞定 Lazygit
                 if [ "$app" = "lazygit" ]; then
                     echo "   -> 透過 GitHub 下載安裝 Lazygit..."
                     install_from_github "jesseduffield/lazygit" "lazygit" "tar.gz" "binary"
                     continue
                 fi
 
-                # 一行指令搞定 Fastfetch
                 if [ "$app" = "fastfetch" ]; then
                     echo "    -> 透過 GitHub 下載安裝 Fastfetch..."
                     install_from_github "fastfetch-cli/fastfetch" "fastfetch" "deb" "dpkg"
@@ -623,12 +739,11 @@ deploy_linux_apps() {
         fi
     done
 
-    # 2. 修正 fd 指令連結 (Yazi 需要指令名為 fd)
     if command -v fdfind >/dev/null 2>&1 && ! command -v fd >/dev/null 2>&1; then
         echo "Creating symlink for fd..."
         safe_link "$(command -v fdfind)" /usr/local/bin/fd
     fi
-    # Yazi 建議手動安裝最新版，此處僅提醒
+
     echo "--- Installing Apps (Yazi) ---"
     if ! command -v yazi >/dev/null 2>&1; then
         echo "Fetching latest Yazi download URL..."
@@ -655,7 +770,6 @@ deploy_linux_apps() {
         echo "Yazi is already installed."
     fi
 
-    # 8. 安裝 StyLua (全域預備，從 GitHub API 抓 Linux x86_64 二進位檔)
     if ! command -v stylua >/dev/null 2>&1; then
         echo "Installing StyLua (Lua Formatter)..."
         local stylua_url
@@ -673,23 +787,6 @@ deploy_linux_apps() {
         fi
     fi
 
-    # 處理名稱怪異的工具
-    # fd 在 Ubuntu 叫 fd-find
-    # if ! command -v fd >/dev/null 2>&1; then
-    #     if command -v apt-get >/dev/null 2>&1; then
-    #         echo "Installing fd-find for Ubuntu/Debian..."
-    #         install_pkg "fd-find"
-
-    #         # 建立軟連結到 /usr/local/bin (這通常在 $PATH 內且優於 /usr/bin)
-    #         # 這樣你就可以直接打 'fd' 而不是 'fdfind'
-    #         if [ ! -f /usr/local/bin/fd ]; then
-    #             sudo ln -sf "$(command -v fdfind)" /usr/local/bin/fd
-    #         fi
-    #     else
-    #         # 其他發行版 (Arch, macOS) 通常直接叫 fd
-    #         install_pkg "fd"
-    #     fi
-    # fi
     if ! command -v bat >/dev/null 2>&1; then
         if command -v apt-get >/dev/null 2>&1; then
             install_pkg "bat"
@@ -1198,7 +1295,7 @@ if [ "$IS_WSL" = true ]; then
     else
         echo "[!] 提示 2：此 WSL 環境目前尚未偵測到 ZFS 運作環境。"
         echo "[*] 若需要在此 WSL 中啟用 PVE/ZFS 儲存功能，請在 Windows PowerShell (以系統管理員身分) 執行更新核心指令："
-        echo '    $scriptPath = "$env:TEMP\Update-PveZfsWslKernel.ps1"; Invoke-RestMethod -Uri "https://raw.githubusercontent.com/pascal-lcc/dotfiles/main/scripts/build-wsl-zfs-pve/Update-PveZfsWslKernel.ps1" -OutFile $scriptPath; & $scriptPath; Remove-Item $scriptPath -Force'
+        echo '    $scriptPath = "$env:TEMP\Update-PveZfsWslKernel.ps1"; Invoke-RestMethod -Uri "https://raw.githubusercontent.com/pascal-lcc/dotfiles/main/scripts/wsl/kernel/Update-PveZfsWslKernel.ps1" -OutFile $scriptPath; & $scriptPath; Remove-Item $scriptPath -Force'
     fi
     echo "--------------------------------------------------"
     echo "=================================================="
