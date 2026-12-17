@@ -4,7 +4,13 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 RAW_URL="https://raw.githubusercontent.com/alexhaydock/zfs-on-wsl/main/zfs-on-wsl.sh"
 LOCAL_BAK="${SCRIPT_DIR}/zfs-on-wsl.sh-local"
-OUT_SCRIPT="${SCRIPT_DIR}/build-kernel.sh"
+BUILD_OUT_BASE="${WSL_KERNEL_BUILD_BASE:-$HOME/build-kernel}"
+OUT_SCRIPT="${OUT_SCRIPT:-${BUILD_OUT_BASE}/build-kernel.sh}"
+
+if [[ "${1-}" == "--print-vars" ]]; then
+    printf 'BUILD_OUT_BASE=%q\nOUT_SCRIPT=%q\n' "$BUILD_OUT_BASE" "$OUT_SCRIPT"
+    exit 0
+fi
 
 TMP_SRC="$(mktemp /tmp/zfs-on-wsl.XXXXXX.sh)"
 TMP_CFG="$(mktemp /tmp/pve-kconfig.XXXXXX.txt)"
@@ -26,6 +32,8 @@ else
     fi
     cp -f "$LOCAL_BAK" "$TMP_SRC"
 fi
+
+mkdir -p -- "$(dirname -- "$OUT_SCRIPT")"
 
 cat > "$TMP_CFG" << 'PASEOF'
 CONFIG_VLAN_8021Q=y
@@ -236,7 +244,7 @@ awk -v cfg="$TMP_CFG" '
 cat >> "$OUT_SCRIPT" << 'PVEEOF'
 
 # --- 在 build_kernel.sh 所在目錄建立目前版本資料夾並複製產物 ---
-BUILD_OUT_BASE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+BUILD_OUT_BASE="${WSL_KERNEL_BUILD_BASE:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)}"
 OUT_DIR="${BUILD_OUT_BASE}/${UPSTREAMKERNELVER}"
 mkdir -p "${OUT_DIR}"
 

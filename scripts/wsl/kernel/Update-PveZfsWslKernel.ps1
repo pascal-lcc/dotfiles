@@ -37,6 +37,9 @@ if ($Help -or $args -contains "--help") {
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+} catch { }
 
 function Download-VerifiedFile {
     param(
@@ -69,7 +72,16 @@ function Download-VerifiedFile {
 }
 
 function Get-WslDistros {
-    $rawLines = wsl.exe --list --verbose 2>&1
+    $prevWslUtf8 = $env:WSL_UTF8
+    $prevConsoleEnc = [Console]::OutputEncoding
+    try {
+        $env:WSL_UTF8 = "1"
+        [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+        $rawLines = wsl.exe --list --verbose 2>&1
+    } finally {
+        [Console]::OutputEncoding = $prevConsoleEnc
+        if ($null -eq $prevWslUtf8) { Remove-Item Env:WSL_UTF8 -ErrorAction SilentlyContinue } else { $env:WSL_UTF8 = $prevWslUtf8 }
+    }
     $distros = @()
     foreach ($line in $rawLines) {
         $clean = ($line -replace "`0", "").Trim()
@@ -159,7 +171,7 @@ try {
         $apiUrl = "https://api.github.com/repos/$GitHubRepo/releases/tags/$Tag"
         $releaseInfo = Invoke-RestMethod -Uri $apiUrl -Headers $ghHeaders -UseBasicParsing
     } else {
-        $apiUrl = "https://api.github.com/repos/$GitHubRepo/releases?per_page=15"
+        $apiUrl = "https://api.github.com/repos/$GitHubRepo/releases?per_page=50"
         $releases = Invoke-RestMethod -Uri $apiUrl -Headers $ghHeaders -UseBasicParsing
         $releaseInfo = $releases | Where-Object {
             (-not $_.draft) -and (-not $_.prerelease) -and ($_.assets | Where-Object { $_.name -match '^bzImage-' })
@@ -189,7 +201,9 @@ try {
 $shaMap = @{}
 if ($null -ne $sumAsset) {
     try {
-        $sumText = (Invoke-WebRequest -Uri $sumAsset.browser_download_url -Headers $ghHeaders -UseBasicParsing).Content
+        $sumResp = Invoke-WebRequest -Uri $sumAsset.browser_download_url -Headers $ghHeaders -UseBasicParsing
+        $sumText = if ($sumResp.Content -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($sumResp.Content) } else { [string]$sumResp.Content }
+        $sumText = $sumText.TrimStart([char]0xFEFF)
         foreach ($line in ($sumText -split "`r?`n")) {
             if ($line -match '^([0-9a-fA-F]{64})\s+\*?(.+)$') {
                 $shaMap[$Matches[2].Trim()] = $Matches[1].ToLowerInvariant()
@@ -476,7 +490,7 @@ if ($HasModule -and (Test-Path -LiteralPath $TargetModulePath)) {
         wsl.exe -d $dName -u root test -d "/lib/modules/$pkgVer"
         if ($LASTEXITCODE -ne 0) {
             Write-Host "[*] [$dName] 正在透過 Stdin 安裝模組至 /lib/modules/$pkgVer ..." -ForegroundColor Cyan
-            cmd.exe /c "type `"$TargetModulePath`" | wsl.exe -d `"$dName`" -u root bash -c `"mkdir -p /lib/modules && tar -xzf - -C /lib/modules && depmod -a '$pkgVer'`""
+            cmd.exe /c "type `"$TargetModulePath`" | wsl.exe -d `"$dName`" -u root sh -c `"export PATH=/usr/local/sbin:/usr/sbin:/sbin:`$PATH && mkdir -p /lib/modules && tar --no-same-owner -xzf - -C /lib/modules && depmod -a '$pkgVer'`""
             if ($LASTEXITCODE -ne 0) {
                 Write-Host "[-] [$dName] 模組解壓或 depmod 失敗。" -ForegroundColor Red
                 exit 1

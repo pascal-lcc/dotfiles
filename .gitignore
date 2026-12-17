@@ -21,3 +21,8 @@ config/starship.toml
 config/starship/themes/starship.toml.*
 .wezterm_dynamic_ssh.lua
 nvim-pack-lock.json
+
+# WSL kernel build outputs (defensive, in case built inside repo)
+/scripts/wsl/kernel/build-kernel.sh
+/scripts/wsl/kernel/build.log
+/scripts/wsl/kernel/linux-msft-wsl-*/
