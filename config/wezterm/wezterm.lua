@@ -74,7 +74,7 @@ config.automatically_reload_config = true
 config.show_tab_index_in_tab_bar = true
 config.use_fancy_tab_bar = false
 config.enable_kitty_graphics = true
-config.status_update_interval = 1000 -- 確保狀態會定時更新
+config.status_update_interval = 300 -- 確保狀態會定時更新
 -- config.front_end = "Software"
 -- config.selection_word_boundary = " \t\n{}[];\"';, "
 
