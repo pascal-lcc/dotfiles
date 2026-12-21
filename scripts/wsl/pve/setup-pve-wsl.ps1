@@ -1,4 +1,12 @@
-﻿# ==========================================
+﻿param(
+    [ValidateSet("", "Mirrored", "NAT", "VirtioProxy")]
+    [string]$NetworkingMode = "",
+    [string]$Vlan10Cidr = "",
+    [string]$Vlan20Cidr = "",
+    [switch]$Unattended
+)
+
+# ==========================================
 # PVE on WSL 完整安裝與初始化腳本 (setup-pve-wsl.ps1)
 # ==========================================
 
@@ -87,6 +95,152 @@ if ($wslExitCode -ne 0) {
 
 $wslList = wsl --list --quiet 2>$null
 
+# 0.5 前置集中收集網路與 VLAN 參數（確保後續安裝過程無人值守不中斷）
+function ConvertTo-PveIPv4UInt32 {
+    param([string]$IpText)
+    $parts = $IpText.Split('.')
+    if ($parts.Count -ne 4) { return $null }
+    [uint32]$val = 0
+    foreach ($part in $parts) {
+        [int]$oct = 0
+        if (-not [int]::TryParse($part, [ref]$oct) -or $oct -lt 0 -or $oct -gt 255) { return $null }
+        $val = ($val -shl 8) -bor [uint32]$oct
+    }
+    return $val
+}
+
+function ConvertFrom-PveIPv4UInt32 {
+    param([uint32]$Val)
+    return "{0}.{1}.{2}.{3}" -f (($Val -shr 24) -band 255), (($Val -shr 16) -band 255), (($Val -shr 8) -band 255), ($Val -band 255)
+}
+
+function Parse-PveCidr {
+    param([string]$Cidr)
+    if ($Cidr -notmatch '^(\d{1,3}(?:\.\d{1,3}){3})/(\d{1,2})$') { return $null }
+    $ipStr = $Matches[1]
+    $prefix = [int]$Matches[2]
+    if ($prefix -lt 1 -or $prefix -gt 30) { return $null }
+    $ipInt = ConvertTo-PveIPv4UInt32 $ipStr
+    if ($null -eq $ipInt) { return $null }
+    [uint32]$mask = ([uint32]::MaxValue -shl (32 - $prefix))
+    [uint32]$netInt = $ipInt -band $mask
+    [uint32]$bcastInt = $netInt -bor ([uint32]::MaxValue -bxor $mask)
+    return [pscustomobject]@{
+        Raw      = "$ipStr/$prefix"
+        Ip       = $ipStr
+        Prefix   = $prefix
+        NetIp    = (ConvertFrom-PveIPv4UInt32 $netInt)
+        NetInt   = $netInt
+        BcastInt = $bcastInt
+    }
+}
+
+function Test-PveCidrOverlap {
+    param($A, $B)
+    return ($A.NetInt -le $B.BcastInt -and $B.NetInt -le $A.BcastInt)
+}
+
+function Get-PveHostCidrs {
+    $list = New-Object System.Collections.Generic.List[object]
+    try {
+        $addrs = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop | Where-Object {
+            $_.IPAddress -notmatch '^(127\.|169\.254\.)' -and $_.PrefixLength -ge 1 -and $_.PrefixLength -le 30
+        }
+        foreach ($a in $addrs) {
+            $parsed = Parse-PveCidr "$($a.IPAddress)/$($a.PrefixLength)"
+            if ($parsed) { $list.Add($parsed) }
+        }
+    } catch { }
+    return $list
+}
+
+function Resolve-PveVlanCidr {
+    param(
+        [string]$Label,
+        [string]$InitialValue,
+        [string]$DefaultCidr,
+        $OtherParsed,
+        $HostCidrs,
+        [bool]$IsUnattended
+    )
+    $current = if ([string]::IsNullOrWhiteSpace($InitialValue)) { $DefaultCidr } else { $InitialValue.Trim() }
+
+    while ($true) {
+        $candidate = $current
+        if (-not $IsUnattended -and [string]::IsNullOrWhiteSpace($InitialValue)) {
+            $ans = Read-Host "[?] $Label IP/CIDR [Enter=預設 $current, 例: 10.20.10.1/24]"
+            if (-not [string]::IsNullOrWhiteSpace($ans)) {
+                $candidate = $ans.Trim()
+            }
+        }
+
+        $parsed = Parse-PveCidr $candidate
+        $errMsg = $null
+        if (-not $parsed) {
+            $errMsg = "格式無效（需為 IPv4/prefix，prefix 1-30）：$candidate"
+        } elseif ($OtherParsed -and (Test-PveCidrOverlap $parsed $OtherParsed)) {
+            $errMsg = "$Label ($($parsed.NetIp)/$($parsed.Prefix)) 與另一段 VLAN ($($OtherParsed.NetIp)/$($OtherParsed.Prefix)) 網段重疊。"
+        } else {
+            foreach ($h in $HostCidrs) {
+                if (Test-PveCidrOverlap $parsed $h) {
+                    $errMsg = "$Label ($($parsed.NetIp)/$($parsed.Prefix)) 與主機現有網段 ($($h.NetIp)/$($h.Prefix)) 衝突。"
+                    break
+                }
+            }
+        }
+
+        if (-not $errMsg) {
+            return $parsed
+        }
+
+        Write-Host "[-] $errMsg" -ForegroundColor Red
+        if ($IsUnattended) {
+            Write-Host "[!] 無人值守模式下改回預設值：$DefaultCidr" -ForegroundColor Yellow
+            return (Parse-PveCidr $DefaultCidr)
+        }
+        $InitialValue = ""
+        $current = $DefaultCidr
+        Write-Host "[!] 請重新輸入（直接按 Enter 可改回預設 $DefaultCidr）。" -ForegroundColor Yellow
+    }
+}
+
+Write-Host ""
+Write-Host "[*] 前置設定：先確認網路與 VLAN 參數，後續安裝將全程自動執行。" -ForegroundColor Cyan
+
+$selectedNetMode = $NetworkingMode
+if ([string]::IsNullOrWhiteSpace($selectedNetMode)) {
+    if ($Unattended) {
+        $selectedNetMode = "Mirrored"
+    } else {
+        while ($true) {
+            $ansMode = Read-Host "[?] 請選擇 WSL2 networkingMode [Mirrored/NAT/VirtioProxy] (Enter=預設 Mirrored)"
+            if ([string]::IsNullOrWhiteSpace($ansMode)) {
+                $selectedNetMode = "Mirrored"
+                break
+            }
+            switch ($ansMode.Trim().ToLowerInvariant()) {
+                "mirrored"    { $selectedNetMode = "Mirrored"; break }
+                "nat"         { $selectedNetMode = "NAT"; break }
+                "virtioproxy" { $selectedNetMode = "VirtioProxy"; break }
+                default       { Write-Host "[-] 無效選項，請輸入 Mirrored、NAT 或 VirtioProxy。" -ForegroundColor Red }
+            }
+            if (-not [string]::IsNullOrWhiteSpace($selectedNetMode)) { break }
+        }
+    }
+}
+
+$hostCidrs = Get-PveHostCidrs
+$vlan10Obj = Resolve-PveVlanCidr -Label "VLAN 10 (vmbr1.10)" -InitialValue $Vlan10Cidr -DefaultCidr "10.10.10.1/24" -OtherParsed $null -HostCidrs $hostCidrs -IsUnattended ([bool]$Unattended)
+$vlan20Obj = Resolve-PveVlanCidr -Label "VLAN 20 (vmbr1.20)" -InitialValue $Vlan20Cidr -DefaultCidr "10.10.20.1/24" -OtherParsed $vlan10Obj -HostCidrs $hostCidrs -IsUnattended ([bool]$Unattended)
+$selectedVlan10 = $vlan10Obj.Raw
+$selectedVlan20 = $vlan20Obj.Raw
+
+Write-Host "[+] 已鎖定本次安裝參數（後續不中斷）：" -ForegroundColor Green
+Write-Host "    - WSL2 networkingMode : $selectedNetMode" -ForegroundColor Green
+Write-Host "    - VLAN 10 (vmbr1.10)  : $selectedVlan10" -ForegroundColor Green
+Write-Host "    - VLAN 20 (vmbr1.20)  : $selectedVlan20" -ForegroundColor Green
+Write-Host ""
+
 # 1. 檢查 pve 實例是否存在
 
 # if (0) {
@@ -151,8 +305,8 @@ if (Test-Path $wslConfigPath) {
         $shouldRestoreToTrue =$true
         Write-Host "[*] 未偵測到 sparseVhd 設定，暫時寫入 sparseVhd=false 準備匯入（流程結束後將改為 true）..." -ForegroundColor Yellow
         
-        if ($configContent -match '[wsl2]') {
-            $configContent =$configContent -replace '[wsl2]', "[wsl2]`nsparseVhd=false"
+        if ($configContent -match '\[wsl2\]') {
+            $configContent =$configContent -replace '\[wsl2\]', "[wsl2]`nsparseVhd=false"
         } else {
             $configContent += "`n[wsl2]`nsparseVhd=false`n"
         }
@@ -204,7 +358,7 @@ if (Test-Path $shFullPath) {
     wsl -d pve -u root bash -c "
         tr -d '\r' < '$wslScriptPath' > /root/init-pve.sh
         chmod +x /root/init-pve.sh
-        /root/init-pve.sh
+        PVE_NONINTERACTIVE=1 PVE_VLAN10_CIDR='$selectedVlan10' PVE_VLAN20_CIDR='$selectedVlan20' /root/init-pve.sh
         rm /root/init-pve.sh
     "
     # wsl -d pve -u root bash -c "
@@ -224,7 +378,7 @@ if (Test-Path $shFullPath) {
 # 串接執行核心與模組更新腳本
 if (Test-Path $updateScriptFullPath) {
     Write-Host "[*] 正在執行核心與 ZFS 模組更新腳本..." -ForegroundColor Cyan
-    & $updateScriptFullPath
+    & $updateScriptFullPath -NetworkingMode $selectedNetMode -Unattended:$Unattended
 } else {
     Write-Warning "[-] 找不到更新腳本：$updateScriptFullPath"
 }

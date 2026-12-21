@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     PVE WSL ZFS 遠端一鍵安裝引導程式 (Bootstrap)
 .DESCRIPTION
@@ -6,7 +6,13 @@
 #>
 
 [CmdletBinding()]
-param()
+param(
+    [ValidateSet("", "Mirrored", "NAT", "VirtioProxy")]
+    [string]$NetworkingMode = "",
+    [string]$Vlan10Cidr = "",
+    [string]$Vlan20Cidr = "",
+    [switch]$Unattended
+)
 
 $ErrorActionPreference = "Stop"
 
@@ -54,7 +60,12 @@ try {
 
     # 3. 執行主安裝腳本
     $MainScript = Join-Path $TempDir "setup-pve-wsl.ps1"
-    & $MainScript
+    $mainArgs = @{}
+    if (-not [string]::IsNullOrWhiteSpace($NetworkingMode)) { $mainArgs['NetworkingMode'] = $NetworkingMode }
+    if (-not [string]::IsNullOrWhiteSpace($Vlan10Cidr))     { $mainArgs['Vlan10Cidr']     = $Vlan10Cidr }
+    if (-not [string]::IsNullOrWhiteSpace($Vlan20Cidr))     { $mainArgs['Vlan20Cidr']     = $Vlan20Cidr }
+    if ($Unattended)                                       { $mainArgs['Unattended']     = $true }
+    & $MainScript @mainArgs
 
 } finally {
     # 4. 清理機制：無論成功或發生錯誤，結束前自動刪除暫存資料夾

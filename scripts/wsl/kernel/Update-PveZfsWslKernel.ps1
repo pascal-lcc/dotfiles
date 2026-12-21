@@ -2,10 +2,14 @@
     [string]$GitHubRepo = "pascal-lcc/dotfiles",
     [string]$DistroName = "pve",
     [string]$Tag = "",
+    [ValidateSet("", "Mirrored", "NAT", "VirtioProxy")]
+    [string]$NetworkingMode = "",
     [ValidateSet("All", "TargetOnly")]
     [string]$ModuleScope = "All",
     [switch]$KeepOldKernels,
     [switch]$AutoShutdown,
+    [switch]$IsRetry,
+    [switch]$Unattended,
     [switch]$Help
 )
 
@@ -345,7 +349,7 @@ function Merge-WslConfig {
                 if ($secMap.Contains($keyLower)) {
                     $desired = $secMap[$keyLower]
                     if (-not $applied[$currentSection].ContainsKey($keyLower)) {
-                        if ($rawVal.Trim() -eq $desired.Value.Trim()) {
+                        if ($rawVal.Trim().ToLowerInvariant() -eq $desired.Value.Trim().ToLowerInvariant()) {
                             # 值與我們的設定一致，原樣保留
                             $outLines.Add($line)
                         } else {
@@ -407,6 +411,22 @@ $zfsMax = [long]($wslMemGb * 0.75 * 1GB)
 $zfsMin = [long]($wslMemGb * 0.25 * 1GB)
 $wslSwapGb = [int]($totalGb * 0.2)
 
+
+$selectedNetMode = $NetworkingMode
+if ([string]::IsNullOrWhiteSpace($selectedNetMode)) {
+    if ($Unattended) {
+        $selectedNetMode = "Mirrored"
+    } else {
+        $ansMode = Read-Host "請選擇 WSL2 networkingMode [Mirrored/NAT/VirtioProxy] (預設: Mirrored)"
+    if ([string]::IsNullOrWhiteSpace($ansMode)) {
+        $selectedNetMode = "Mirrored"
+        } else {
+            $selectedNetMode = $ansMode.Trim()
+        }
+    }
+}
+Write-Host "[+] 使用 networkingMode: $selectedNetMode" -ForegroundColor Green
+
 $escapedKernelPath = $TargetKernelPath.Replace('\', '\\')
 $kernelCmdLineVal = "elevator=none sysctl.vm.vfs_cache_pressure=50 sysctl.vm.swappiness=10 zfs.zfs_arc_max=$zfsMax zfs.zfs_arc_min=$zfsMin zfs.zfs_arc_meta_limit_percent=75"
 
@@ -417,7 +437,7 @@ $managedSections = [ordered]@{
         "kernel"               = @{ Value = "$escapedKernelPath";   Line = "kernel=$escapedKernelPath";          Comment = "" }
         "swap"                 = @{ Value = "${wslSwapGb}GB";       Line = "swap=${wslSwapGb}GB";                Comment = "" }
         "nestedvirtualization" = @{ Value = "true";                 Line = "nestedVirtualization=true";          Comment = "" }
-        "networkingmode"       = @{ Value = "Mirrored";             Line = "networkingMode=Mirrored";            Comment = "" }
+        "networkingmode"       = @{ Value = "$selectedNetMode";       Line = "networkingMode=$selectedNetMode";      Comment = "" }
         "ipv6"                 = @{ Value = "false";                Line = "ipv6=false";                         Comment = "" }
         "dhcp"                 = @{ Value = "false";                Line = "dhcp=false";                         Comment = "" }
         "kernelcommandline"    = @{ Value = "$kernelCmdLineVal";    Line = "kernelCommandLine = $kernelCmdLineVal"; Comment = "# ZFS ARC 自動根據分配的記憶體調整" }
@@ -468,6 +488,8 @@ if (Test-Path -LiteralPath $wslConfigPath) {
     Write-Host "[+] 已建立全新 .wslconfig（${totalGb}GB RAM 系統）" -ForegroundColor Green
     $NeedWslRestart = $true
 }
+
+$failedModuleDistros = New-Object System.Collections.Generic.List[string]
 
 # 7. 將核心模組安裝至目標 / 所有一般 WSL2 發行版（自動排除 docker-desktop* 與 WSL1）
 if ($HasModule -and (Test-Path -LiteralPath $TargetModulePath)) {
@@ -527,8 +549,9 @@ if ($HasModule -and (Test-Path -LiteralPath $TargetModulePath)) {
             }
 
             if ($installExit -ne 0) {
-                Write-Host "[-] [$dName] 模組解壓或 depmod 失敗 (exit=$installExit)。" -ForegroundColor Red
-                exit 1
+                Write-Host "[-] [$dName] 模組解壓或 depmod 失敗 (exit=$installExit)，將於流程結束前提供補救。" -ForegroundColor Red
+                $failedModuleDistros.Add($dName)
+                continue
             }
             Write-Host "[+] [$dName] 核心模組 $pkgVer 安裝完成。" -ForegroundColor Green
             $NeedWslRestart = $true
@@ -658,6 +681,83 @@ if (-not $KeepOldKernels) {
         Write-Host "[*] 清理舊版產物：$($_.Name)" -ForegroundColor Gray
         Remove-Item -LiteralPath $_.FullName -Force
     }
+}
+
+# 9.5 若有發行版核心模組安裝失敗，統一詢問是否執行補救或顯示手動指令
+if ($failedModuleDistros.Count -gt 0) {
+    $isTempBootstrap = $false
+    $currentScriptPath = $PSCommandPath
+    if (-not [string]::IsNullOrWhiteSpace($currentScriptPath)) {
+        $tempBase = [System.IO.Path]::GetFullPath($env:TEMP)
+        $fullScript = [System.IO.Path]::GetFullPath($currentScriptPath)
+        if ($fullScript.StartsWith($tempBase, [System.StringComparison]::OrdinalIgnoreCase)) {
+            $isTempBootstrap = $true
+        }
+    }
+
+    $localKernelScript = $null
+    if (-not $isTempBootstrap -and -not [string]::IsNullOrWhiteSpace($currentScriptPath) -and (Test-Path -LiteralPath $currentScriptPath)) {
+        $localKernelScript = $currentScriptPath
+    }
+
+    Write-Host ""
+    Write-Host "[!] 以下 WSL2 發行版核心模組安裝失敗：$($failedModuleDistros -join ', ')" -ForegroundColor Yellow
+
+    if ($localKernelScript) {
+        $manualCmd = @"
+wsl --shutdown
+& "$localKernelScript" -DistroName "$DistroName" -ModuleScope "$ModuleScope" -NetworkingMode "$selectedNetMode"
+"@
+    } else {
+        $manualCmd = @"
+`$tmp = Join-Path `$env:TEMP "PveKernelFix"
+New-Item -ItemType Directory -Force -Path `$tmp | Out-Null
+try {
+    wsl --shutdown
+    `$s = Join-Path `$tmp "Update-PveZfsWslKernel.ps1"
+    Invoke-WebRequest -Uri "https://raw.githubusercontent.com/$GitHubRepo/main/scripts/wsl/kernel/Update-PveZfsWslKernel.ps1" -OutFile `$s -UseBasicParsing
+    & `$s -DistroName "$DistroName" -ModuleScope "$ModuleScope" -NetworkingMode "$selectedNetMode"
+} finally {
+    Remove-Item -Recurse -Force `$tmp -ErrorAction SilentlyContinue
+}
+"@
+    }
+
+    if (-not $IsRetry -and -not $Unattended) {
+        Write-Host "[!] 補救動作將先執行 wsl --shutdown（會關閉目前所有執行中的 WSL 實例），再重新補裝失敗的模組。" -ForegroundColor Yellow
+        $ansFix = Read-Host "是否立即執行補救動作？ [y/N]"
+        if ($ansFix -match '^(y|yes)$') {
+            Write-Host "[*] 正在執行 wsl --shutdown..." -ForegroundColor Cyan
+            wsl.exe --shutdown
+            if ($localKernelScript) {
+                Write-Host "[*] 偵測到本機腳本，重新執行補裝：$localKernelScript" -ForegroundColor Cyan
+                $global:LASTEXITCODE = 0
+                & $localKernelScript -GitHubRepo $GitHubRepo -DistroName $DistroName -Tag $Tag -NetworkingMode $selectedNetMode -ModuleScope $ModuleScope -KeepOldKernels:$KeepOldKernels -AutoShutdown:$AutoShutdown -IsRetry
+                exit $LASTEXITCODE
+            } else {
+                Write-Host "[*] 下載核心更新腳本至暫存區進行補裝..." -ForegroundColor Cyan
+                $tmpFix = Join-Path $env:TEMP "PveKernelFix"
+                New-Item -ItemType Directory -Force -Path $tmpFix | Out-Null
+                $retryExit = 1
+                try {
+                    $tmpScript = Join-Path $tmpFix "Update-PveZfsWslKernel.ps1"
+                    Invoke-WebRequest -Uri "https://raw.githubusercontent.com/$GitHubRepo/main/scripts/wsl/kernel/Update-PveZfsWslKernel.ps1" -OutFile $tmpScript -UseBasicParsing
+                    $global:LASTEXITCODE = 0
+                    & $tmpScript -GitHubRepo $GitHubRepo -DistroName $DistroName -Tag $Tag -NetworkingMode $selectedNetMode -ModuleScope $ModuleScope -KeepOldKernels:$KeepOldKernels -AutoShutdown:$AutoShutdown -IsRetry
+                    $retryExit = $LASTEXITCODE
+                } finally {
+                    Remove-Item -Recurse -Force $tmpFix -ErrorAction SilentlyContinue
+                }
+                exit $retryExit
+            }
+        }
+    } else {
+        Write-Host "[-] 重試後仍有發行版模組安裝失敗。" -ForegroundColor Red
+    }
+
+    Write-Host "[*] 請於存檔後手動執行以下補救指令：" -ForegroundColor Cyan
+    Write-Host $manualCmd -ForegroundColor Cyan
+    exit 1
 }
 
 # 10. 詢問是否立即執行 wsl --shutdown 載入新核心

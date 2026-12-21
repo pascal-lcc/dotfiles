@@ -86,9 +86,145 @@ function setup_hosts() {
     fi
 }
 
+
+run_root() {
+    if [ "$(id -u)" -eq 0 ]; then
+        "$@"
+    elif command -v sudo >/dev/null 2>&1; then
+        sudo "$@"
+    else
+        echo "[!] 需要 root 權限但找不到 sudo: $*" >&2
+        return 1
+    fi
+}
+
+ipv4_to_int() {
+    local ip="$1"
+    local IFS=.
+    read -r o1 o2 o3 o4 <<< "$ip" || return 1
+    for o in "$o1" "$o2" "$o3" "$o4"; do
+        [[ "$o" =~ ^[0-9]+$ ]] || return 1
+        (( o >= 0 && o <= 255 )) || return 1
+    done
+    echo $(( (o1 << 24) + (o2 << 16) + (o3 << 8) + o4 ))
+}
+
+int_to_ipv4() {
+    local n="$1"
+    echo "$(( (n >> 24) & 255 )).$(( (n >> 16) & 255 )).$(( (n >> 8) & 255 )).$(( n & 255 ))"
+}
+
+parse_cidr() {
+    local cidr="$1"
+    [[ "$cidr" =~ ^([0-9]{1,3}(\.[0-9]{1,3}){3})/([0-9]{1,2})$ ]] || return 1
+    local ip="${BASH_REMATCH[1]}"
+    local prefix="${BASH_REMATCH[3]}"
+    (( prefix >= 1 && prefix <= 30 )) || return 1
+    local ip_int
+    ip_int=$(ipv4_to_int "$ip") || return 1
+    local mask=$(( (0xFFFFFFFF << (32 - prefix)) & 0xFFFFFFFF ))
+    local net_int=$(( ip_int & mask ))
+    local bcast_int=$(( net_int | (0xFFFFFFFF ^ mask) ))
+    echo "$ip $prefix $(int_to_ipv4 "$net_int") $net_int $bcast_int"
+}
+
+cidrs_overlap() {
+    local s1="$1" e1="$2" s2="$3" e2="$4"
+    (( s1 <= e2 && s2 <= e1 ))
+}
+
+check_cidr_conflicts() {
+    local label="$1"
+    local cidr="$2"
+    local other_cidr="${3:-}"
+    local parsed ip prefix net_ip net_int bcast_int
+    parsed=$(parse_cidr "$cidr") || {
+        echo "[-] 格式無效（需為 IPv4/prefix，prefix 1-30）：$cidr"
+        return 1
+    }
+    read -r ip prefix net_ip net_int bcast_int <<< "$parsed"
+
+    if [ -n "$other_cidr" ]; then
+        local o_parsed o_ip o_prefix o_net_ip o_net_int o_bcast_int
+        o_parsed=$(parse_cidr "$other_cidr") && {
+            read -r o_ip o_prefix o_net_ip o_net_int o_bcast_int <<< "$o_parsed"
+            if cidrs_overlap "$net_int" "$bcast_int" "$o_net_int" "$o_bcast_int"; then
+                echo "[-] $label ($net_ip/$prefix) 與另一段 VLAN ($o_net_ip/$o_prefix) 網段重疊。"
+                return 1
+            fi
+        }
+    fi
+
+    while read -r route_cidr _; do
+        [[ "$route_cidr" == */* ]] || continue
+        [[ "$route_cidr" == "0.0.0.0/0" ]] && continue
+        local r_parsed r_ip r_prefix r_net_ip r_net_int r_bcast_int
+        r_parsed=$(parse_cidr "$route_cidr") 2>/dev/null || continue
+        read -r r_ip r_prefix r_net_ip r_net_int r_bcast_int <<< "$r_parsed"
+        if cidrs_overlap "$net_int" "$bcast_int" "$r_net_int" "$r_bcast_int"; then
+            echo "[-] $label ($net_ip/$prefix) 與現有路由/網段 ($route_cidr) 衝突。"
+            return 1
+        fi
+    done < <(ip -4 route show 2>/dev/null | awk '{print $1}')
+
+    return 0
+}
+
+prompt_vlan_cidr() {
+    local label="$1"
+    local env_var="$2"
+    local default_cidr="$3"
+    local other_cidr="${4:-}"
+    local current="${!env_var:-$default_cidr}"
+
+    if [ "${PVE_NONINTERACTIVE:-0}" = "1" ] || [ ! -t 0 ] || [ ! -r /dev/tty ]; then
+        if check_cidr_conflicts "$label" "$current" "$other_cidr" >/dev/null 2>&1; then
+            echo "$current"
+            return 0
+        fi
+        echo "[!] 非互動模式下 $label ($current) 檢查未通過，仍沿用預設 $default_cidr。" >/dev/tty 2>/dev/null || true
+        echo "$default_cidr"
+        return 0
+    fi
+
+    while true; do
+        local input=""
+        printf "[?] %s IP/CIDR [Enter=預設 %s, 例: 10.20.10.1/24]: " "$label" "$current" >/dev/tty
+        if ! IFS= read -r input </dev/tty; then
+            echo "$default_cidr"
+            return 0
+        fi
+        local candidate="${input:-$current}"
+        if check_cidr_conflicts "$label" "$candidate" "$other_cidr" >/dev/null 2>&1; then
+            echo "$candidate"
+            return 0
+        fi
+        check_cidr_conflicts "$label" "$candidate" "$other_cidr" >/dev/tty 2>&1 || true
+        echo "[!] 輸入無效或衝突；直接按 Enter 可改回預設 ${default_cidr}（例: 10.20.10.1/24）。" >/dev/tty
+        current="$default_cidr"
+    done
+}
+
 function setup_network() {
+    echo "[*] 設定 VLAN 網路參數（互動確認）："
+    echo "    - 直接按 Enter ：沿用預設 (VLAN 10: 10.10.10.1/24, VLAN 20: 10.10.20.1/24)"
+    echo "    - 輸入自訂網段 ：格式為 IPv4/prefix（例: 10.20.10.1/24、10.20.20.1/24）"
+    echo "    - 防呆檢查     ：會自動擋下格式錯誤、兩段重疊或與現有路由衝突的網段"
+    echo "    - 非互動/CI    ：可設 PVE_NONINTERACTIVE=1 或 PVE_VLAN10_CIDR / PVE_VLAN20_CIDR"
+    local vlan10_cidr vlan20_cidr
+    vlan10_cidr=$(prompt_vlan_cidr "VLAN 10 (vmbr1.10)" "PVE_VLAN10_CIDR" "10.10.10.1/24" "")
+    vlan20_cidr=$(prompt_vlan_cidr "VLAN 20 (vmbr1.20)" "PVE_VLAN20_CIDR" "10.10.20.1/24" "$vlan10_cidr")
+
+    local p1 p2 ip1 prefix1 net1_ip n1 b1 ip2 prefix2 net2_ip n2 b2
+    p1=$(parse_cidr "$vlan10_cidr")
+    p2=$(parse_cidr "$vlan20_cidr")
+    read -r ip1 prefix1 net1_ip n1 b1 <<< "$p1"
+    read -r ip2 prefix2 net2_ip n2 b2 <<< "$p2"
+
+    echo "[+] 套用 VLAN 10: ${ip1}/${prefix1} (網段 ${net1_ip}/${prefix1})"
+    echo "[+] 套用 VLAN 20: ${ip2}/${prefix2} (網段 ${net2_ip}/${prefix2})"
     echo "[*] 寫入 /etc/network/interfaces 網路設定..."
-    tee /etc/network/interfaces >/dev/null <<'EOF'
+    tee /etc/network/interfaces >/dev/null <<EOF
 auto lo
 iface lo inet loopback
 
@@ -103,18 +239,18 @@ iface vmbr1 inet manual
 
 auto vmbr1.10
 iface vmbr1.10 inet static
-        address 10.10.10.1/24
+        address ${ip1}/${prefix1}
         post-up nft 'add table ip pve_nat'
         post-up nft 'add chain ip pve_nat vlan10 { type nat hook postrouting priority srcnat; }'
-        post-up nft 'add rule ip pve_nat vlan10 ip saddr 10.10.10.0/24 ip daddr != { 10.20.0.0/16, 10.40.0.0/16, 192.168.0.0/24 } masquerade'
+        post-up nft 'add rule ip pve_nat vlan10 ip saddr ${net1_ip}/${prefix1} ip daddr != { ${net2_ip}/${prefix2}, 10.40.0.0/16, 192.168.0.0/24 } masquerade'
         post-down nft 'delete chain ip pve_nat vlan10' || true
 
 auto vmbr1.20
 iface vmbr1.20 inet static
-        address 10.10.20.1/24
+        address ${ip2}/${prefix2}
         post-up nft 'add table ip pve_nat'
         post-up nft 'add chain ip pve_nat vlan20 { type nat hook postrouting priority srcnat; }'
-        post-up nft 'add rule ip pve_nat vlan20 ip saddr 10.10.20.0/24 ip daddr != { 10.10.0.0/16, 10.40.0.0/16, 192.168.0.0/24 } masquerade'
+        post-up nft 'add rule ip pve_nat vlan20 ip saddr ${net2_ip}/${prefix2} ip daddr != { ${net1_ip}/${prefix1}, 10.40.0.0/16, 192.168.0.0/24 } masquerade'
         post-down nft 'delete chain ip pve_nat vlan20' || true
 EOF
 }

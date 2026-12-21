@@ -19,10 +19,18 @@ git clone --recursive https://github.com/pascal-lcc/dotfiles.git ~/.dotfiles
 ```
 
 ### 2. ⚡PVE on WSL & ZFS Quick Deployment (Advanced)
-If you want to deploy a professional-grade Proxmox VE environment with ZFS storage directly on Windows WSL2 without manually cloning the repository, run the following command in an PowerShell:
+Deploy a Proxmox VE environment with ZFS storage on Windows WSL2 without manually cloning the repository.
 
+**Interactive (prompts once upfront for networkingMode & VLANs):**
 ```powershell
 iex (irm "https://raw.githubusercontent.com/pascal-lcc/dotfiles/main/scripts/wsl/pve/Install-PveZfs.ps1")
+```
+
+**Unattended (pre-configured defaults):**
+```powershell
+$s = "$env:TEMP\Install-PveZfs.ps1"
+Invoke-RestMethod -Uri "https://raw.githubusercontent.com/pascal-lcc/dotfiles/main/scripts/wsl/pve/Install-PveZfs.ps1" -OutFile $s
+try { & $s -NetworkingMode Mirrored -Vlan10Cidr "10.10.10.1/24" -Vlan20Cidr "10.10.20.1/24" -Unattended } finally { Remove-Item $s -Force -ErrorAction SilentlyContinue }
 ```
 
 ### 3. 🚀 Windows 11 Dotfiles Quick Setup (No Git Required)
@@ -61,6 +69,9 @@ try {
 
     # Install modules only into the target WSL2 distro
     & $scriptPath -DistroName pve -ModuleScope TargetOnly
+
+    # Unattended update with preset networkingMode
+    & $scriptPath -DistroName pve -ModuleScope All -NetworkingMode Mirrored -AutoShutdown -Unattended
 } finally {
     Remove-Item $scriptPath -Force -ErrorAction SilentlyContinue
 }
@@ -74,6 +85,8 @@ try {
 | `-ModuleScope All\|TargetOnly` | `All` | Install modules into all WSL2 distros or only the target distro |
 | `-KeepOldKernels` | `off` | Keep previous `bzImage-*` and `module-*.tgz` files in the runtime directory |
 | `-AutoShutdown` | `off` | Run `wsl --shutdown` automatically when changes occur |
+| `-NetworkingMode <mode>` | *(prompt / Mirrored)* | Set WSL2 networkingMode (`Mirrored`, `NAT`, `VirtioProxy`) |
+| `-Unattended` | `off` | Non-interactive mode (use defaults and skip prompts) |
 | `-Help` | `off` | Show usage help |
 
 **Local build deployment:** Local kernel builds live under `~/build-kernel/linux-msft-wsl-*`. To deploy or inspect local builds without a GitHub Release, run `./scripts/wsl/kernel/setup-kernel.sh --status` inside WSL2.
@@ -85,3 +98,6 @@ If you need to enable concurrent multi-session Remote Desktop on Windows using R
 $scriptPath = "$env:TEMP\setup-rdpwrap.ps1"; Invoke-RestMethod -Uri "https://raw.githubusercontent.com/pascal-lcc/dotfiles/main/scripts/setup-rdpwrap.ps1" -OutFile $scriptPath; powershell -ExecutionPolicy Bypass -File $scriptPath; Remove-Item $scriptPath -Force
 ```
 
+## ⚠️ Disclaimer
+
+This repository and its scripts are provided **"AS IS"**, without warranty of any kind. Deployment and kernel/ZFS scripts modify Windows WSL2 configuration (`.wslconfig`), virtual disks, and Linux network settings—please back up important data before running and use at your own risk.
