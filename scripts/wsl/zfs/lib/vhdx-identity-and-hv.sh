@@ -225,7 +225,7 @@ PS
     # Encode PowerShell source as UTF-16LE Base64.
     encoded=$(printf '%s' "$ps_script" | ps_encode)
 
-    output=$("$PS_EXE" -NoProfile -EncodedCommand "$encoded" 2>&1)
+    output=$("$PS_EXE" -NoProfile -ExecutionPolicy Bypass -EncodedCommand "$encoded" 2>&1)
     rc=$?
 
     printf '%s\n' "$output"
@@ -275,16 +275,171 @@ find_vhdx_by_page83() {
 
 declare -g -A HV_ATTACHMENT_CONTROLLER=() HV_ATTACHMENT_STATE=() HV_ATTACHMENT_PATH=()
 
+query_windows_events_vhdmp() {
+    local encoded=""
+    local output=""
+    local rc=0
+
+    if [[ ! -x "$PS_EXE" ]]; then
+        warn "找不到可執行的 PowerShell：$PS_EXE"
+        return 1
+    fi
+
+    info "嘗試免 UAC 查詢（vmwp.exe + VHDMP-Operational Event 17/18）..."
+
+    encoded=$(
+        cat <<'PS' | ps_encode
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+
+$vmwpProcs = @(Get-Process vmwp -ErrorAction SilentlyContinue)
+if ($vmwpProcs.Count -eq 0) {
+    Write-Output '[INFO] vmwp.exe not found.'
+    exit 2
+}
+
+$vmwpStartByPid = @{}
+$earliestStart = [datetime]::MaxValue
+
+foreach ($p in $vmwpProcs) {
+    try {
+        $st = $p.StartTime.AddSeconds(-10)
+        $vmwpStartByPid[[int]$p.Id] = $st
+        if ($st -lt $earliestStart) {
+            $earliestStart = $st
+        }
+    }
+    catch {
+        $vmwpStartByPid[[int]$p.Id] = [datetime]::MinValue
+        $earliestStart = [datetime]::MinValue
+    }
+}
+
+$xpath = if ($earliestStart -ne [datetime]::MinValue) { $iso = $earliestStart.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.000Z"); "*[System[(EventID=17 or EventID=18) and TimeCreated[@SystemTime>='$iso']]]" } else { "*[System[(EventID=17 or EventID=18)]]" }
+$query = New-Object System.Diagnostics.Eventing.Reader.EventLogQuery("Microsoft-Windows-VHDMP-Operational", [System.Diagnostics.Eventing.Reader.PathType]::LogName, $xpath)
+$query.ReverseDirection = $true
+$reader = New-Object System.Diagnostics.Eventing.Reader.EventLogReader($query)
+$rawEvents = New-Object System.Collections.Generic.List[object]
+try { $maxScan=1000; $scanned=0; while ($scanned -lt $maxScan -and ($ev=$reader.ReadEvent())) { $scanned++; $evPid=[int]$ev.ProcessId; if ($vmwpStartByPid.ContainsKey($evPid) -and ($ev.TimeCreated -ge $vmwpStartByPid[$evPid])) { $msg=try{$ev.FormatDescription()}catch{""}; if([string]::IsNullOrEmpty($msg)){$msg=$ev.ToXml()}; $rawEvents.Add([pscustomobject]@{ProcessId=$evPid;TimeCreated=$ev.TimeCreated;RecordId=[long]$ev.RecordId;Id=[int]$ev.Id;Message=[string]$msg}) } } } finally { $reader.Dispose() }
+$events = @($rawEvents | Sort-Object RecordId)
+
+$stateByPidAndPath = [hashtable]::new([StringComparer]::OrdinalIgnoreCase)
+
+foreach ($ev in $events) {
+    $msg = [string]$ev.Message
+    $m = [regex]::Match($msg, '(?i)(?:\\\\\?\\)?([A-Z]:\\[^"\r\n]*?\.(?:vhdx|vhd))')
+    if (-not $m.Success) {
+        continue
+    }
+
+    $rawPath = $m.Groups[1].Value.Trim()
+    try {
+        $normPath = [IO.Path]::GetFullPath($rawPath)
+    }
+    catch {
+        $normPath = $rawPath
+    }
+
+    $evPid = [int]$ev.ProcessId
+    $key = "$evPid|$normPath"
+
+    $stateByPidAndPath[$key] = [pscustomobject]@{
+        Pid     = $evPid
+        Path    = $normPath
+        EventId = $ev.Id
+        Record  = $ev.RecordId
+    }
+}
+
+$attached = @(
+    $stateByPidAndPath.Values |
+    Where-Object { $_.EventId -eq 17 } |
+    Sort-Object Pid, Path -Unique
+)
+
+if ($attached.Count -eq 0) {
+    Write-Output '[INFO] No attached VHD paths found in VHDMP events.'
+    exit 3
+}
+
+$idx = 0
+foreach ($item in $attached) {
+    $pathBytes = [Text.Encoding]::UTF8.GetBytes($item.Path)
+    $pathB64 = [Convert]::ToBase64String($pathBytes)
+    Write-Output "@@ATTACHMENT|$($item.Pid)|$idx|ADD|$pathB64"
+    $idx++
+}
+PS
+    )
+
+    output=$("$PS_EXE" -NoProfile -ExecutionPolicy Bypass -EncodedCommand "$encoded" 2>&1) || rc=$?
+    printf '%s\n' "$output" | sed '/^@@ATTACHMENT|/d'
+
+    if ((rc != 0)); then
+        warn "免 UAC VHDMP 查詢失敗（exit code: $rc）。"
+        return "$rc"
+    fi
+
+    HV_ATTACHMENT_CONTROLLER=()
+    HV_ATTACHMENT_STATE=()
+    HV_ATTACHMENT_PATH=()
+
+    while IFS='|' read -r marker controller attachment state path_b64; do
+        [[ "$marker" == "@@ATTACHMENT" ]] || continue
+        [[ "$controller" =~ ^[0-9]+$ ]] || continue
+        [[ "$attachment" =~ ^[0-9]+$ ]] || continue
+
+        local decoded_path=""
+        local attachment_key="${controller}:${attachment}"
+
+        controller="${controller//$''/}"
+        attachment="${attachment//$''/}"
+        state="${state//$''/}"
+        path_b64="${path_b64//$''/}"
+        attachment_key="${controller}:${attachment}"
+
+        if [[ -n "$path_b64" ]]; then
+            if ! decoded_path=$(printf '%s' "$path_b64" | tr -d '\r\n ' | base64 -d 2>/dev/null); then
+                warn "PID $controller 項目 $attachment 路徑 Base64 解碼失敗（raw: [$path_b64]）。"
+                continue
+            fi
+        fi
+
+        HV_ATTACHMENT_CONTROLLER["$attachment_key"]="$controller"
+        HV_ATTACHMENT_STATE["$attachment_key"]="$state"
+        HV_ATTACHMENT_PATH["$attachment_key"]="$decoded_path"
+    done <<<"$output"
+
+    if [[ ${#HV_ATTACHMENT_STATE[@]} -eq 0 ]]; then
+        warn "VHDMP 未解析出任何有效的掛載路徑。"
+        return 1
+    fi
+
+    section "Bash: Parsed VHDMP attachments (no UAC)"
+    printf '%-12s %-12s %-12s %s\n' "VMWP_PID" "INDEX" "STATE" "VHDX PATH"
+    local attachment_key
+    for attachment_key in "${!HV_ATTACHMENT_STATE[@]}"; do
+        printf '%-12s %-12s %-12s %s\n' \
+            "${HV_ATTACHMENT_CONTROLLER[$attachment_key]}" \
+            "${attachment_key#*:}" \
+            "${HV_ATTACHMENT_STATE[$attachment_key]}" \
+            "${HV_ATTACHMENT_PATH[$attachment_key]}"
+    done
+
+    return 0
+}
+
 query_windows_events() {
     local answer
 
-    section "Windows: Hyper-V Compute events"
+    section "Windows: VHDMP events (no UAC)"
 
-    info "需要管理員權限讀取 Hyper-V Compute Operational event log。"
-    info "查詢工具：wevtutil.exe"
-    info "Event ID: 2007"
-    info "Query: VHDX attachment history"
+    if query_windows_events_vhdmp; then
+        return 0
+    fi
 
+    section "Windows: Hyper-V Compute events (fallback)"
+    warn "免 UAC 查詢未取得資料，改回詢問是否使用 UAC 查詢 Event ID 2007。"
     printf '\n'
     read -r -p "是否透過 UAC 以管理員權限查詢？ [y/N] " answer || answer=""
 
@@ -294,13 +449,11 @@ query_windows_events() {
             return 0
         fi
         warn "未能取得管理員權限或 Hyper-V 事件讀取失敗。"
-        warn "無法驗證 VHDX 與 Linux SCSI Page 83 的對應關係。"
         warn "因此本次禁止執行 ZFS Destroy，也禁止刪除任何 VHDX。"
         return 1
         ;;
     *)
-        warn "未取得管理員權限（已選擇略過或直接按 Enter）。"
-        warn "無法讀取 Hyper-V attachment events，因此無法驗證 VHDX ↔ SCSI Page 83 身分。"
+        warn "已略過 UAC 查詢；無法驗證 VHDX ↔ SCSI Page 83 身分。"
         warn "因此本次禁止執行 ZFS Destroy，也禁止刪除任何 VHDX。"
         return 1
         ;;
@@ -607,7 +760,7 @@ catch {
 PS
     )
 
-    output=$("$PS_EXE" -NoProfile -EncodedCommand "$encoded" 2>&1)
+    output=$("$PS_EXE" -NoProfile -ExecutionPolicy Bypass -EncodedCommand "$encoded" 2>&1)
     rc=$?
 
     printf '%s\n' "$output" | sed '/^@@ATTACHMENT|/d'
@@ -642,7 +795,7 @@ PS
         attachment_key="${controller}:${attachment}"
 
         if [[ -n "$path_b64" ]]; then
-            if ! decoded_path=$(printf '%s' "$path_b64" | base64 -d 2>/dev/null); then
+            if ! decoded_path=$(printf '%s' "$path_b64" | tr -d '\r\n ' | base64 -d 2>/dev/null); then
                 warn "Controller $controller Attachment $attachment 路徑 Base64 解碼失敗。"
                 continue
             fi
@@ -737,7 +890,7 @@ PS
     # Do not capture Windows PowerShell stdout in a Bash variable: Windows
     # interop output may contain NUL bytes. Keep stderr visible and trust the
     # process exit code for success/failure.
-    if "$PS_EXE" -NoProfile -EncodedCommand "$encoded" >/dev/null; then
+    if "$PS_EXE" -NoProfile -ExecutionPolicy Bypass -EncodedCommand "$encoded" >/dev/null; then
         rc=0
     else
         rc=$?
@@ -941,7 +1094,7 @@ PS
 
     # Do not capture Windows PowerShell stdout in Bash; preserve stderr and
     # use the process exit code as the deletion result.
-    if "$PS_EXE" -NoProfile -EncodedCommand "$encoded" >/dev/null; then
+    if "$PS_EXE" -NoProfile -ExecutionPolicy Bypass -EncodedCommand "$encoded" >/dev/null; then
         printf '[PASS] VHDX Page83 身分再次確認、指定 VHDX 已刪除。\n'
         return 0
     else
