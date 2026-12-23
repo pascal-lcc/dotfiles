@@ -82,6 +82,11 @@ local key_tables = {
         { key = "Enter", action = "PopKeyTable" },
         { key = "q", action = "PopKeyTable" },
     },
+    y_menu = {
+        { key = "a", action = wezterm.action.Multiple({ wezterm.action.PopKeyTable, wezterm.action.EmitEvent("y-select-all") }) },
+        { key = "y", action = wezterm.action.Multiple({ wezterm.action.PopKeyTable, wezterm.action.EmitEvent("y-select-cmd") }) },
+        { key = "Escape", action = wezterm.action.PopKeyTable },
+    },
 }
 
 -- 定義一個快捷函數
@@ -199,9 +204,19 @@ local keys = {
     --     end),
     --   },
     {
+        key = "Y",
+        mods = "LEADER|SHIFT",
+        action = wezterm.action.EmitEvent("clip-rx-pick"),
+    },
+    {
         key = "y",
         mods = "LEADER",
-        action = wezterm.action.EmitEvent("clip-rx-pick"),
+        action = wezterm.action.ActivateKeyTable({
+            name = "y_menu",
+            one_shot = false,
+            until_unknown = true,
+            timeout_milliseconds = 1000,
+        }),
     },
     { key = "]", mods = "LEADER", action = wezterm.action.PasteFrom("Clipboard") },
     { key = "[", mods = "LEADER", action = wezterm.action.ActivateCopyMode },
@@ -318,6 +333,26 @@ function module.apply_to_config(config, history)
     -- config.window_close_confirmation = 'AlwaysPrompt'
     merge_lists(config.key_tables, key_tables)
     merge_lists(config.keys, keys)
+    if wezterm.gui then
+        local copy_mode = wezterm.gui.default_key_tables().copy_mode
+        local yank_and_clear = wezterm.action.Multiple({
+            wezterm.action.CopyTo("ClipboardAndPrimarySelection"),
+            wezterm.action.CopyMode("ClearSelectionMode"),
+            wezterm.action.ClearSelection,
+            wezterm.action.CopyMode("Close"),
+        })
+        local replaced = false
+        for _, item in ipairs(copy_mode) do
+            if item.key == "y" and (item.mods == "NONE" or item.mods == nil or item.mods == "") then
+                item.action = yank_and_clear
+                replaced = true
+            end
+        end
+        if not replaced then
+            table.insert(copy_mode, { key = "y", mods = "NONE", action = yank_and_clear })
+        end
+        config.key_tables.copy_mode = copy_mode
+    end
 
     local success, dynamic_domains = pcall(dofile, dynamic_ssh_file)
 

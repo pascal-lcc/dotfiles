@@ -22,6 +22,7 @@ local mycolor = require("colors.custom")
 local nvim = require("events.nvim")
 local uservar = require("events.user-var")
 local ev_tab = require("events.tab-title")
+local ev_yselect = require("events.y-select")
 
 appearance.apply_to_config(config)
 bindkeys.apply_to_config(config, tab_history)
@@ -30,6 +31,7 @@ myfonts.apply_to_config(config)
 nvim.setup(config)
 uservar.setup(config)
 ev_tab.setup(config)
+ev_yselect.setup(config)
 
 config.colors = mycolor
 -- 調整行高：1.0 是預設，0.9 ~ 0.95 會比較緊湊，超過 1.0 會變更鬆
