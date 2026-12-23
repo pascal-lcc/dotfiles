@@ -33,7 +33,7 @@ local function now_seconds()
     return tonumber(wezterm.time.now():format("%s%.3f"))
 end
 
-local KEEP_LAST_N = tonumber(os.getenv("WEZTERM_CLIP_KEEP")) or 5
+local KEEP_LAST_N = tonumber(os.getenv("WEZTERM_CLIP_KEEP")) or 10
 local LOG_ENABLED = (os.getenv("WEZTERM_CLIP_DEBUG") == "1") or false
 
 local is_windows = wezterm.target_triple:find("windows") ~= nil
