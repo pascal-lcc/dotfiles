@@ -822,6 +822,14 @@ deploy_linux_apps() {
             echo "Error: Could not retrieve eza download URL."
         fi
     fi
+
+    # WezTerm clip sender (wcp)
+    if [ -f "$HOME/.config/wezterm/bin/wez-clip-send.sh" ]; then
+        mkdir -p "$HOME/.local/bin"
+        chmod +x "$HOME/.config/wezterm/bin/wez-clip-send.sh"
+        ln -sf "$HOME/.config/wezterm/bin/wez-clip-send.sh" "$HOME/.local/bin/wcp"
+        echo "  -> Linked wcp -> $HOME/.config/wezterm/bin/wez-clip-send.sh"
+    fi
 }
 
 deploy_wsl_conf() {

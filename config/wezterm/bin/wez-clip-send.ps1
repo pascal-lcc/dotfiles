@@ -206,6 +206,367 @@ function Set-ClipboardFiles([string[]]$paths) {
     }
 }
 
+function Select-ClipEntries {
+    param([string]$StartDir)
+
+    $esc = [char]27
+    $curDir = (Get-Item -LiteralPath $StartDir).FullName
+    $cursor = 0
+    $scroll = 0
+    $msg = ""
+    $showHidden = $true
+    $filter = ""
+    $basket = New-Object System.Collections.Generic.List[string]
+    $entries = New-Object System.Collections.Generic.List[hashtable]
+
+    function Load-Dir([string]$FocusName = "") {
+        $entries.Clear()
+        try {
+            $rawItems = @(Get-ChildItem -LiteralPath $curDir -Force -ErrorAction Stop)
+        } catch {
+            $script:_tuiErr = "權限不足，無法讀取目錄: $curDir"
+            return $false
+        }
+        $dirs = New-Object System.Collections.Generic.List[object]
+        $files = New-Object System.Collections.Generic.List[object]
+        foreach ($it in $rawItems) {
+            $nm = $it.Name
+            if (-not $showHidden) {
+                $isHid = ($nm.StartsWith(".")) -or (($it.Attributes -band [IO.FileAttributes]::Hidden) -ne 0)
+                if ($isHid) { continue }
+            }
+            if ($filter -ne "") {
+                if ($nm.IndexOf($filter, [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
+            }
+            if ($it.PSIsContainer) { $dirs.Add($it) } else { $files.Add($it) }
+        }
+        foreach ($d in ($dirs | Sort-Object Name)) {
+            $entries.Add(@{ Kind = "D"; Name = $d.Name; Path = $d.FullName })
+        }
+        foreach ($f in ($files | Sort-Object Name)) {
+            $entries.Add(@{ Kind = "F"; Name = $f.Name; Path = $f.FullName })
+        }
+        if ($FocusName -ne "" -and $entries.Count -gt 0) {
+            for ($i = 0; $i -lt $entries.Count; $i++) {
+                if ($entries[$i].Name -eq $FocusName) {
+                    $script:_tuiCursor = $i
+                    break
+                }
+            }
+        } elseif ($entries.Count -eq 0) {
+            $script:_tuiCursor = 0
+            $script:_tuiScroll = 0
+        } elseif ($script:_tuiCursor -ge $entries.Count) {
+            $script:_tuiCursor = $entries.Count - 1
+        }
+        return $true
+    }
+
+    function Test-Readable([hashtable]$Item) {
+        if ($Item.Kind -eq "D") {
+            try {
+                $null = Get-ChildItem -LiteralPath $Item.Path -Force -ErrorAction Stop | Select-Object -First 1
+                return $true
+            } catch {
+                $script:_tuiErr = "權限不足，無法讀取目錄: $($Item.Path)"
+                return $false
+            }
+        } else {
+            try {
+                $fs = [IO.File]::Open($Item.Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+                $fs.Close()
+                return $true
+            } catch {
+                $script:_tuiErr = "權限不足，無法讀取檔案: $($Item.Path)"
+                return $false
+            }
+        }
+    }
+
+    function Toggle-Select([string]$PathStr) {
+        if ($basket.Contains($PathStr)) {
+            $null = $basket.Remove($PathStr)
+        } else {
+            $basket.Add($PathStr)
+        }
+    }
+
+    function Test-IsBinary([string]$FilePath) {
+        try {
+            $fs = [IO.File]::Open($FilePath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+            try {
+                $buf = New-Object byte[] 4096
+                $n = $fs.Read($buf, 0, $buf.Length)
+                for ($i = 0; $i -lt $n; $i++) {
+                    if ($buf[$i] -eq 0) { return $true }
+                }
+                return $false
+            } finally {
+                $fs.Close()
+            }
+        } catch {
+            return $false
+        }
+    }
+
+    $script:_tuiCursor = 0
+    $script:_tuiScroll = 0
+    $script:_tuiErr = ""
+    [Console]::Write("$esc[?1049h$esc[?25l")
+    try {
+        if (-not (Load-Dir "")) {
+            $msg = $script:_tuiErr
+            $script:_tuiErr = ""
+        }
+        while ($true) {
+            $cursor = $script:_tuiCursor
+            $scroll = $script:_tuiScroll
+            $rows = 24
+            try { $rows = [Console]::WindowHeight } catch {}
+            $viewRows = [Math]::Max(3, $rows - 4)
+
+            $total = $entries.Count
+            if ($cursor -lt $scroll) {
+                $scroll = $cursor
+            } elseif ($cursor -ge ($scroll + $viewRows)) {
+                $scroll = $cursor - $viewRows + 1
+            }
+            $script:_tuiScroll = $scroll
+
+            $sb = New-Object System.Text.StringBuilder
+            $null = $sb.Append("$esc[H$esc[2J")
+            $null = $sb.Append("$esc[1;34mwez-clip-send$esc[0m  $curDir")
+            if ($basket.Count -gt 0) {
+                $null = $sb.Append("  $esc[33m[已選 $($basket.Count)]$esc[0m")
+            }
+            $null = $sb.Append("$esc[K`n`n")
+
+            if ($total -eq 0) {
+                $null = $sb.Append("  $esc[2m(空目錄)$esc[0m$esc[K`n")
+            } else {
+                $end = [Math]::Min($scroll + $viewRows, $total)
+                for ($i = $scroll; $i -lt $end; $i++) {
+                    $it = $entries[$i]
+                    $ptr = if ($i -eq $cursor) { ">" } else { " " }
+                    $mark = if ($basket.Contains($it.Path)) { "*" } else { " " }
+                    if ($it.Kind -eq "D") {
+                        $line = "$ptr $mark [D] $($it.Name)\"
+                    } else {
+                        $line = "$ptr $mark [F] $($it.Name)"
+                    }
+                    if ($i -eq $cursor) {
+                        $null = $sb.Append("$esc[7m$line$esc[0m$esc[K`n")
+                    } elseif ($mark -eq "*") {
+                        $null = $sb.Append("$esc[33m$line$esc[0m$esc[K`n")
+                    } elseif ($it.Kind -eq "D") {
+                        $null = $sb.Append("$esc[1;36m$line$esc[0m$esc[K`n")
+                    } else {
+                        $null = $sb.Append("$line$esc[K`n")
+                    }
+                }
+            }
+
+            $null = $sb.Append("`n")
+            if ($msg -ne "") {
+                $null = $sb.Append("$esc[33m$msg$esc[0m$esc[K`n")
+                $msg = ""
+            }
+            $null = $sb.Append("$esc[2mj/k/↑/↓ 移動 | l/→ 進 | h/← 回 | Space/Tab 多選 | Enter/y 送出 | . 隱藏 | r 重整 | / 過濾 | q/Esc 離開$esc[0m$esc[K")
+            [Console]::Write($sb.ToString())
+
+            $ki = [Console]::ReadKey($true)
+            $key = $ki.Key
+            $ch = $ki.KeyChar
+
+            if ($key -eq [ConsoleKey]::Escape -or $ch -eq 'q' -or $ch -eq 'Q') {
+                return @{ Paths = @(); ForceFile = $false }
+            }
+            elseif ($key -eq [ConsoleKey]::DownArrow -or $ch -eq 'j') {
+                if ($total -gt 0 -and $cursor -lt ($total - 1)) { $script:_tuiCursor = $cursor + 1 }
+            }
+            elseif ($key -eq [ConsoleKey]::UpArrow -or $ch -eq 'k') {
+                if ($total -gt 0 -and $cursor -gt 0) { $script:_tuiCursor = $cursor - 1 }
+            }
+            elseif ($key -eq [ConsoleKey]::RightArrow -or $ch -eq 'l') {
+                if ($total -gt 0 -and $entries[$cursor].Kind -eq "D") {
+                    if (Test-Readable $entries[$cursor]) {
+                        $curDir = $entries[$cursor].Path
+                        $script:_tuiCursor = 0
+                        $script:_tuiScroll = 0
+                        $null = Load-Dir ""
+                    } else {
+                        $msg = $script:_tuiErr
+                        $script:_tuiErr = ""
+                    }
+                }
+            }
+            elseif ($key -eq [ConsoleKey]::LeftArrow -or $ch -eq 'h') {
+                $parent = [IO.Path]::GetDirectoryName($curDir.TrimEnd('\', '/'))
+                if ($parent -and $parent -ne $curDir) {
+                    $leaveName = [IO.Path]::GetFileName($curDir.TrimEnd('\', '/'))
+                    $curDir = $parent
+                    $script:_tuiCursor = 0
+                    $script:_tuiScroll = 0
+                    $null = Load-Dir $leaveName
+                }
+            }
+            elseif ($key -eq [ConsoleKey]::Spacebar) {
+                if ($total -gt 0) {
+                    if (Test-Readable $entries[$cursor]) {
+                        Toggle-Select $entries[$cursor].Path
+                    } else {
+                        $msg = $script:_tuiErr
+                        $script:_tuiErr = ""
+                    }
+                }
+            }
+            elseif ($key -eq [ConsoleKey]::Tab) {
+                if ($total -gt 0) {
+                    if (Test-Readable $entries[$cursor]) {
+                        Toggle-Select $entries[$cursor].Path
+                        if ($cursor -lt ($total - 1)) { $script:_tuiCursor = $cursor + 1 }
+                    } else {
+                        $msg = $script:_tuiErr
+                        $script:_tuiErr = ""
+                    }
+                }
+            }
+            elseif ($ch -eq '.') {
+                $keep = if ($total -gt 0) { $entries[$cursor].Name } else { "" }
+                $showHidden = -not $showHidden
+                $msg = if ($showHidden) { "已顯示隱藏檔" } else { "已隱藏 dotfiles" }
+                $null = Load-Dir $keep
+            }
+            elseif ($ch -eq 'r' -or $ch -eq 'R') {
+                $keep = if ($total -gt 0) { $entries[$cursor].Name } else { "" }
+                $null = Load-Dir $keep
+                $msg = "已重整目錄"
+            }
+            elseif ($ch -eq '/') {
+                [Console]::Write("`r$esc[K$esc[36m/過濾 (空 Enter 清除): $esc[0m$esc[?25h")
+                $newFilter = [Console]::ReadLine()
+                [Console]::Write("$esc[?25l")
+                $filter = if ($null -ne $newFilter) { $newFilter } else { "" }
+                $script:_tuiCursor = 0
+                $script:_tuiScroll = 0
+                $null = Load-Dir ""
+                $msg = if ($filter -ne "") { "已套用過濾: $filter" } else { "已清除過濾" }
+            }
+            elseif ($key -eq [ConsoleKey]::Enter -or $ch -eq 'y' -or $ch -eq 'Y') {
+                if ($basket.Count -gt 0) {
+                    $ff = ($basket.Count -eq 1 -and (Test-Path -LiteralPath $basket[0] -PathType Leaf))
+                    return @{ Paths = @($basket.ToArray()); ForceFile = $ff }
+                } elseif ($total -gt 0) {
+                    $it = $entries[$cursor]
+                    if ($it.Kind -eq "D") {
+                        if (Test-Readable $it) {
+                            $curDir = $it.Path
+                            $script:_tuiCursor = 0
+                            $script:_tuiScroll = 0
+                            $null = Load-Dir ""
+                        } else {
+                            $msg = $script:_tuiErr
+                            $script:_tuiErr = ""
+                        }
+                    } else {
+                        if (-not (Test-Readable $it)) {
+                            $msg = $script:_tuiErr
+                            $script:_tuiErr = ""
+                        } else {
+                            $ff = Test-IsBinary $it.Path
+                            return @{ Paths = @($it.Path); ForceFile = $ff }
+                        }
+                    }
+                }
+            }
+        }
+    } finally {
+        [Console]::Write("$esc[?25h$esc[?1049l")
+    }
+}
+
+function Write-ProgressLine([string]$text) {
+    if ([Console]::IsOutputRedirected) { return }
+    $w = 80
+    try { $w = [Math]::Max(40, [Console]::WindowWidth - 1) } catch {}
+    if ($text.Length -gt $w) { $text = $text.Substring(0, $w - 1) }
+    [Console]::Write("`r" + $text.PadRight($w))
+}
+
+function Clear-ProgressLine {
+    if ([Console]::IsOutputRedirected) { return }
+    $w = 80
+    try { $w = [Math]::Max(40, [Console]::WindowWidth - 1) } catch {}
+    [Console]::Write("`r" + (" " * $w) + "`r")
+}
+
+function Copy-DirWithProgress([string]$srcDir, [string]$dstRoot, [string]$leafName) {
+    $srcFull = $srcDir.TrimEnd('\', '/')
+    $dstBase = Join-Path $dstRoot $leafName
+    if (-not (Test-Path -LiteralPath $dstBase)) {
+        New-Item -ItemType Directory -Force -Path $dstBase | Out-Null
+    }
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $maxBytes = [int64]209715200 # 200 MB
+    if ($env:CLIP_MAX_COPY_BYTES -match '^[0-9]+$') { $maxBytes = [int64]$env:CLIP_MAX_COPY_BYTES }
+    $totalBytes = [int64]0
+    $files = New-Object System.Collections.Generic.List[object]
+    $dirs = New-Object System.Collections.Generic.List[string]
+    $stack = New-Object System.Collections.Generic.Stack[string]
+    $stack.Push($srcFull)
+
+    while ($stack.Count -gt 0) {
+        $cur = $stack.Pop()
+        $entries = @(Get-ChildItem -LiteralPath $cur -Force -ErrorAction Stop)
+        foreach ($e in $entries) {
+            if ($e.PSIsContainer) {
+                $dirs.Add($e.FullName)
+                $stack.Push($e.FullName)
+            } else {
+                $totalBytes += [int64]$e.Length
+                if ($totalBytes -gt $maxBytes) {
+                    Clear-ProgressLine
+                    $mb = [Math]::Round($totalBytes / 1MB, 1)
+                    $limitMb = [Math]::Round($maxBytes / 1MB, 1)
+                    throw ("已中止: 目錄總大小 ({0} MB) 超過上限 ({1} MB)。" -f $mb, $limitMb)
+                }
+                $files.Add($e)
+            }
+        }
+        if ($sw.ElapsedMilliseconds -ge 100) {
+            Write-ProgressLine ("[1/3] 掃描目錄中: {0} (已找到 {1} 個檔案)" -f $leafName, $files.Count)
+            $sw.Restart()
+        }
+    }
+
+    foreach ($d in $dirs) {
+        $rel = $d.Substring($srcFull.Length).TrimStart('\', '/')
+        $targetDir = Join-Path $dstBase $rel
+        if (-not (Test-Path -LiteralPath $targetDir)) {
+            New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
+        }
+    }
+
+    $total = $files.Count
+    $done = 0
+    $sw.Restart()
+    foreach ($f in $files) {
+        $done++
+        $rel = $f.FullName.Substring($srcFull.Length).TrimStart('\', '/')
+        $dstFile = Join-Path $dstBase $rel
+        $parent = Split-Path -Parent $dstFile
+        if (-not (Test-Path -LiteralPath $parent)) {
+            New-Item -ItemType Directory -Force -Path $parent | Out-Null
+        }
+        [IO.File]::Copy($f.FullName, $dstFile, $true)
+        if ($sw.ElapsedMilliseconds -ge 100 -or $done -eq $total) {
+            $pct = if ($total -gt 0) { [int](($done * 100) / $total) } else { 100 }
+            Write-ProgressLine ("[2/3] 複製中 {0}/{1} ({2}%) - {3}" -f $done, $total, $pct, $rel)
+            $sw.Restart()
+        }
+    }
+}
+
 $rxDir = Resolve-RxDir
 $tmpDir = Join-Path $rxDir "_tmp"
 $unixTs = [int64](([DateTime]::UtcNow - [DateTime]'1970-01-01').TotalSeconds)
@@ -264,6 +625,18 @@ try {
     }
 
     if ($rxType -eq "") {
+        if ($targets.Count -eq 0 -and $pipeItems.Count -eq 0 -and -not [Console]::IsInputRedirected) {
+            $pick = Select-ClipEntries -StartDir (Get-Location).ProviderPath
+            if ($pick.Paths.Count -eq 0) {
+                return
+            }
+            foreach ($pp in $pick.Paths) {
+                $targets.Add([string]$pp)
+            }
+            if ($pick.ForceFile) {
+                $forceFile = $true
+            }
+        }
         if ($targets.Count -eq 0) {
             $hasStdin = $false
             $bytes = $null
@@ -380,8 +753,9 @@ try {
                 $displayName = if ($customName) { $customName } else { "$($resolved.Count) items" }
                 foreach ($r in $resolved) {
                     if ($r.IsDir) {
-                        Copy-Item -LiteralPath $r.Full -Destination $stageData -Recurse -Force
+                        Copy-DirWithProgress -srcDir $r.Full -dstRoot $stageData -leafName $r.Leaf
                     } else {
+                        Write-ProgressLine ("[2/3] 複製檔案: {0}" -f $r.Leaf)
                         Copy-Item -LiteralPath $r.Full -Destination (Join-Path $stageData $r.Leaf) -Force
                     }
                     $itemNames.Add($r.Leaf)
@@ -392,7 +766,7 @@ try {
                 if ($one.IsDir) {
                     $rxType = "dir"
                     $displayName = if ($customName) { $customName } else { $one.Leaf }
-                    Copy-Item -LiteralPath $one.Full -Destination $stageData -Recurse -Force
+                    Copy-DirWithProgress -srcDir $one.Full -dstRoot $stageData -leafName $one.Leaf
                     $itemNames.Add($one.Leaf)
                     $size = Get-DirBytes $stageData
                 } elseif ($forceFile) {
@@ -463,6 +837,7 @@ try {
     [IO.File]::WriteAllText($metaTmp, $metaJson, $utf8NoBom)
     Move-Item -LiteralPath $metaTmp -Destination $metaPath -Force
 
+    Write-ProgressLine "[3/3] 寫入剪貼簿..."
     # Only overwrite system clipboard when source is "win" (not -FromClipboard snapshot)
     if ($rxSource -eq "win") {
         if ($rxType -eq "text") {
@@ -480,6 +855,7 @@ try {
         }
     }
 
+    Clear-ProgressLine
     Write-Host ("Sent {0}: slot=#{1} source={2} name={3} items={4} size={5}" -f $rxType, $slot, $rxSource, $displayName, $itemNames.Count, $size)
 } finally {
     if (Test-Path -LiteralPath $stageDir) {

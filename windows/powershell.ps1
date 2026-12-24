@@ -421,3 +421,17 @@ function tail {
         }
     }
 }
+
+function wcp {
+    $cmd = Join-Path $env:LOCALAPPDATA "wezterm\bin\wez-clip-send.cmd"
+    if (Test-Path -LiteralPath $cmd) {
+        if ($input.MoveNext()) {
+            $input.Reset()
+            $input | & $cmd @args
+        } else {
+            & $cmd @args
+        }
+    } else {
+        Write-Warning "[wcp] 找不到 $cmd，請先執行 deploy.ps1 建立。"
+    }
+}

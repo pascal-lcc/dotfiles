@@ -942,8 +942,8 @@ function M.receive(value, window, pane)
             }
 
             if rx_type == "dir" or rx_type == "multi" then
-                table.insert(ps_lines, "    & tar.exe -xzf $outPath -C $dataDir")
-                table.insert(ps_lines, "    if ($LASTEXITCODE -ne 0) { throw 'tar extract failed' }")
+                table.insert(ps_lines, "    $tarOut = (& tar.exe -xzf $outPath -C $dataDir 2>&1 | Out-String).Trim()")
+                table.insert(ps_lines, "    if ($LASTEXITCODE -ne 0) { throw ('tar extract failed (rc=' + $LASTEXITCODE + '): ' + $tarOut) }")
                 local tgt_literals = {}
                 for _, it in ipairs(items) do
                     table.insert(tgt_literals, "'" .. ps_esc(join_path(data_dir, it)) .. "'")
@@ -966,6 +966,8 @@ function M.receive(value, window, pane)
             table.insert(ps_lines, "    [IO.File]::WriteAllText($doneTmp, 'OK')")
             table.insert(ps_lines, "    Move-Item -LiteralPath $doneTmp -Destination $donePath -Force")
             table.insert(ps_lines, "} catch {")
+            table.insert(ps_lines, "    $errLog = Join-Path (Split-Path $outPath -Parent) 'last-bg-err.txt'")
+            table.insert(ps_lines, "    try { [IO.File]::WriteAllText($errLog, ($_.Exception.Message + [Environment]::NewLine + 'OUTPATH=' + $outPath)) } catch {}")
             table.insert(ps_lines, "    try { [IO.File]::WriteAllText($doneTmp, 'ERR:' + $_.Exception.Message); Move-Item -LiteralPath $doneTmp -Destination $donePath -Force } catch {}")
             table.insert(ps_lines, "} finally {")
             table.insert(ps_lines, "    Remove-Item -LiteralPath $b64Path -Force -ErrorAction SilentlyContinue")
@@ -1018,7 +1020,8 @@ function M.receive(value, window, pane)
                         flash_clip_status(nil, pane_id, tag, true, nil)
                         log(string.format("CLIP COMPLETE (bg) id=%s slot=%d type=%s size=%d md5=%s", id, slot, rx_type, rx_size, rx_md5))
                     else
-                        flash_clip_status(nil, pane_id, tag, false, nil)
+                        local short_err = res:gsub("^ERR:", ""):gsub("[\r\n]+", " "):sub(1, 160)
+                        flash_clip_status(nil, pane_id, tag, false, short_err)
                         log(string.format("CLIP BG ERROR id=%s detail=%s", id, res))
                     end
                     return
@@ -1622,11 +1625,11 @@ local function inject_wcs_into_pane(window, pane, mode)
 
     local tail_cmd
     if mode == "run" then
-        tail_cmd = "alias wcs=/tmp/wez-clip-send.sh && /tmp/wez-clip-send.sh"
+        tail_cmd = "alias wcp=/tmp/wez-clip-send.sh && /tmp/wez-clip-send.sh"
     elseif mode == "cleanup" then
         tail_cmd = "rm -f /tmp/.wcs.sig && /tmp/wez-clip-send.sh --cleanup"
     else
-        tail_cmd = "alias wcs=/tmp/wez-clip-send.sh && echo '[wcs] ready: /tmp/wez-clip-send.sh (alias: wcs)'"
+        tail_cmd = "alias wcp=/tmp/wez-clip-send.sh && echo '[wcp] ready: /tmp/wez-clip-send.sh (alias: wcp)'"
     end
 
     -- Quiet receiver: suppress echo inside a subshell while sed collects base64 lines,
@@ -1685,7 +1688,7 @@ end
 local function open_clip_inject_prompt(window, pane)
     local is_win_shell, env_label = detect_pane_env(pane)
     local choices = {
-        { id = "cancel", label = "[取消] 不執行任何輸入（Esc 也可離開；若已注入過可直接打 wcs）" },
+        { id = "cancel", label = "[取消] 不執行任何輸入（Esc 也可離開；若已注入過可直接打 wcp）" },
     }
     if is_win_shell then
         table.insert(choices, { id = "pwsh_menu", label = "[Win] 執行 wez-clip-send 互動選單" })
@@ -1694,7 +1697,7 @@ local function open_clip_inject_prompt(window, pane)
         table.insert(choices, { id = "inject_run", label = "[SSH 強制] 靜默注入並直接開啟互動選單" })
         table.insert(choices, { id = "inject_cleanup", label = "[SSH 強制] 靜默注入並執行 --cleanup（用完自刪）" })
     else
-        table.insert(choices, { id = "inject_only", label = "[SSH] 靜默注入 /tmp/wez-clip-send.sh 並設 alias wcs" })
+        table.insert(choices, { id = "inject_only", label = "[SSH] 靜默注入 /tmp/wez-clip-send.sh 並設 alias wcp" })
         table.insert(choices, { id = "inject_run", label = "[SSH] 靜默注入並直接開啟互動選單" })
         table.insert(choices, { id = "inject_cleanup", label = "[SSH] 靜默注入並執行 --cleanup（用完自刪）" })
         if is_windows then
