@@ -1254,6 +1254,14 @@ for app in "${configs[@]}"; do
     link_config "$app"
 done
 
+# WezTerm clip sender CLI symlink (~/.local/bin/wez-clip-send)
+WEZ_CLIP_SRC="$DOT_ROOT/config/wezterm/bin/wez-clip-send.sh"
+if [[ -f "$WEZ_CLIP_SRC" ]]; then
+    chmod +x "$WEZ_CLIP_SRC"
+    mkdir -p "$USER_HOME/.local/bin"
+    safe_link "$WEZ_CLIP_SRC" "$USER_HOME/.local/bin/wez-clip-send"
+fi
+
 # TARGET_DIR="$USER_HOME/.config/yazi"
 # SOURCE_DIR="$DOT_ROOT/config/yazi"
 # # 2. 處理現有的檔案/目錄

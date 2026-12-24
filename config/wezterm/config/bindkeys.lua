@@ -85,6 +85,8 @@ local key_tables = {
     y_menu = {
         { key = "a", action = wezterm.action.Multiple({ wezterm.action.PopKeyTable, wezterm.action.EmitEvent("y-select-all") }) },
         { key = "y", action = wezterm.action.Multiple({ wezterm.action.PopKeyTable, wezterm.action.EmitEvent("y-select-cmd") }) },
+        { key = "l", action = wezterm.action.Multiple({ wezterm.action.PopKeyTable, wezterm.action.EmitEvent("clip-rx-pick") }) },
+        { key = "i", action = wezterm.action.Multiple({ wezterm.action.PopKeyTable, wezterm.action.EmitEvent("clip-inject") }) },
         { key = "Escape", action = wezterm.action.PopKeyTable },
     },
 }
@@ -203,11 +205,6 @@ local keys = {
     --       end
     --     end),
     --   },
-    {
-        key = "Y",
-        mods = "LEADER|SHIFT",
-        action = wezterm.action.EmitEvent("clip-rx-pick"),
-    },
     {
         key = "y",
         mods = "LEADER",

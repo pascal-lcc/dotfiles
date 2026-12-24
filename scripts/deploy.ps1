@@ -814,15 +814,136 @@ foreach ($app in $apps) {
 
 if (Get-Command fnm -ErrorAction SilentlyContinue) {
     Write-Host "[*] Configuring fnm and checking Node.js LTS..." -ForegroundColor Yellow
-    
-    # 臨時讓當前 Session 可以踩到 fnm 環境變數
+
+    # Load fnm environment for current session
     & fnm env --use-on-cd --shell powershell | Out-String | Invoke-Expression
-    
-    # 下載並將 LTS 設為全域預設
-    & fnm install --lts
-    & fnm default lts-latest     # 🎯 關鍵修正：將 lts 改為 lts-latest
-    & fnm use default
-    Write-Host "[√] Windows Node.js via fnm is ready!" -ForegroundColor Green
+
+    $getInstalledVers = {
+        @(
+            & fnm list 2>$null |
+                Select-String -Pattern 'v\d+\.\d+\.\d+' -AllMatches |
+                ForEach-Object { $_.Matches.Value } |
+                Select-Object -Unique |
+                Sort-Object { [version]($_ -replace '^v', '') } -Descending
+        )
+    }
+
+    $getDefaultVer = {
+        $defLine = & fnm list 2>$null | Select-String -Pattern '\bdefault\b' | Select-Object -First 1
+        if ($defLine) {
+            $m = [regex]::Match($defLine.Line, 'v\d+\.\d+\.\d+')
+            if ($m.Success) { return $m.Value }
+        }
+        return ""
+    }
+
+    $beforeVers = @(& $getInstalledVers)
+
+    $remoteLts = ""
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $remoteMatches = @(
+            & fnm list-remote --lts 2>$null |
+                Select-String -Pattern 'v\d+\.\d+\.\d+' -AllMatches |
+                ForEach-Object { $_.Matches.Value }
+        )
+        if ($LASTEXITCODE -eq 0 -and $remoteMatches.Count -gt 0) {
+            $remoteLts = ([string]($remoteMatches | Select-Object -Last 1)).Trim()
+        }
+    } catch {
+        $remoteLts = ""
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+
+    $currentDefault = & $getDefaultVer
+
+    if ($beforeVers.Count -eq 0) {
+        Write-Host "[*] No local Node.js found. Installing LTS via fnm..." -ForegroundColor Cyan
+        & fnm install --lts
+        & fnm default lts-latest
+        & fnm use lts-latest
+    } elseif ($remoteLts -ne "" -and ($beforeVers -contains $remoteLts)) {
+        Write-Host "[+] Latest LTS ($remoteLts) is already installed. Skipping re-install." -ForegroundColor Gray
+        if ($currentDefault -ne "" -and $currentDefault -ne $remoteLts) {
+            & fnm default $remoteLts
+        }
+        & fnm use $remoteLts
+    } else {
+        Write-Host "[*] Installing Node.js LTS version via fnm..." -ForegroundColor Cyan
+        & fnm install --lts
+        & fnm default lts-latest
+        & fnm use lts-latest
+    }
+
+    $currentDefault = & $getDefaultVer
+    $afterVers = @(& $getInstalledVers)
+    $keepCount = 3
+
+    if ($afterVers.Count -gt $keepCount) {
+        $fnmCurRaw = ""
+        try {
+            $fnmCurRaw = ([string](& fnm current 2>$null | Select-Object -First 1)).Trim()
+        } catch {}
+        $activeKeep = if ($fnmCurRaw -match '^v\d+\.\d+\.\d+$') {
+            $fnmCurRaw
+        } elseif ($currentDefault) {
+            $currentDefault
+        } else {
+            [string]($afterVers | Select-Object -First 1)
+        }
+
+        $toRemove = @()
+        Write-Host ""
+        Write-Host "[!] Found $($afterVers.Count) Node versions (limit: $keepCount):" -ForegroundColor Yellow
+        foreach ($v in $afterVers) {
+            $mark = if ($v -eq $activeKeep) { " (active/keep)" } else { "" }
+            Write-Host "      - $v$mark" -ForegroundColor Gray
+        }
+        Write-Host "    Choose cleanup action:" -ForegroundColor Cyan
+        Write-Host "      1) Remove all old versions (keep active only: $activeKeep)"
+        Write-Host "      2) Keep latest $keepCount versions"
+        Write-Host "      3) Keep all"
+        $choice = Read-Host "Select [1/2/3, default 2]"
+        if ([string]::IsNullOrWhiteSpace($choice)) { $choice = "2" }
+
+        switch ($choice.Trim()) {
+            "1" {
+                $toRemove = @($afterVers | Where-Object { $_ -ne $activeKeep })
+            }
+            "2" {
+                $excess = @($afterVers | Select-Object -Skip $keepCount)
+                $toRemove = @($excess | Where-Object { $_ -ne $activeKeep })
+            }
+            default {
+                Write-Host "[+] Keeping all installed Node versions." -ForegroundColor Gray
+            }
+        }
+
+        if ($toRemove.Count -gt 0) {
+            Write-Host "[*] Removing Node versions:" -ForegroundColor Yellow
+            foreach ($ver in $toRemove) {
+                Write-Host "    - $ver"
+                & fnm uninstall $ver
+            }
+            Write-Host "[+] Node version cleanup complete." -ForegroundColor Green
+        }
+    }
+
+    $fnmNodeVer = ""
+    try {
+        $fnmNodeVer = ([string](& fnm current 2>$null | Select-Object -First 1)).Trim()
+    } catch {}
+    if ($fnmNodeVer) {
+        $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+        $npmCmd = Get-Command npm -ErrorAction SilentlyContinue
+        Write-Host "[+] Windows Node.js ($fnmNodeVer) is ready via fnm." -ForegroundColor Green
+        Write-Host "    node path: $(if ($nodeCmd) { $nodeCmd.Source } else { 'N/A' })" -ForegroundColor Gray
+        Write-Host "    npm path:  $(if ($npmCmd) { $npmCmd.Source } else { 'N/A' })" -ForegroundColor Gray
+    } else {
+        Write-Host "[!] Warning: fnm switch failed." -ForegroundColor Yellow
+    }
 }
 
 echo "Checking git submodules..."
@@ -1012,6 +1133,107 @@ $wezTarget = "$WIN_HOME\.wezterm.lua"
 
 # [Environment]::SetEnvironmentVariable("WEZTERM_CONFIG_FILE", "$CFG\wezterm\wezterm.lua", "User")
 Set-EnvIfChanged -Name "WEZTERM_CONFIG_FILE" -Value "$CFG\wezterm\wezterm.lua"
+
+# 5b. WezTerm clip tools (clipfile.exe + wez-clip-send.cmd + User PATH)
+$wezBinLocal = Join-Path $env:LOCALAPPDATA "wezterm\bin"
+if (-not (Test-Path -LiteralPath $wezBinLocal)) {
+    New-Item -ItemType Directory -Path $wezBinLocal -Force | Out-Null
+}
+
+$cscExe = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+$clipCs = "$CFG\wezterm\bin\clipfile.cs"
+$clipExe = Join-Path $wezBinLocal "clipfile.exe"
+if ((Test-Path -LiteralPath $clipCs) -and (Test-Path -LiteralPath $cscExe)) {
+    $needBuild = -not (Test-Path -LiteralPath $clipExe)
+    if (-not $needBuild) {
+        $needBuild = (Get-Item -LiteralPath $clipCs).LastWriteTimeUtc -gt (Get-Item -LiteralPath $clipExe).LastWriteTimeUtc
+    }
+    if ($needBuild) {
+        Write-Host "[*] Compiling clipfile.exe..." -ForegroundColor Cyan
+        & $cscExe /nologo /target:winexe "/out:$clipExe" $clipCs
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "[!] clipfile.exe compile failed (exit=$LASTEXITCODE)" -ForegroundColor Yellow
+        } else {
+            Write-Host "[+] Built $clipExe" -ForegroundColor Green
+        }
+    } else {
+        Write-Host "[+] $clipExe is already up-to-date." -ForegroundColor Gray
+    }
+}
+
+$clipPs1 = "$CFG\wezterm\bin\wez-clip-send.ps1"
+$cmdPath = Join-Path $wezBinLocal "wez-clip-send.cmd"
+if (Test-Path -LiteralPath $clipPs1) {
+    $cmdBody = "@echo off`r`n" +
+               "setlocal`r`n" +
+               "set `"SCRIPT=$clipPs1`"`r`n" +
+               "if not exist `"%SCRIPT%`" (`r`n" +
+               "    echo [wez-clip-send] Script not found: `"%SCRIPT%`" 1>&2`r`n" +
+               "    exit /b 1`r`n" +
+               ")`r`n" +
+               "where pwsh.exe >nul 2>nul`r`n" +
+               "if not errorlevel 1 (`r`n" +
+               "    pwsh.exe -NoLogo -NoProfile -Sta -ExecutionPolicy Bypass -File `"%SCRIPT%`" %*`r`n" +
+               ") else (`r`n" +
+               "    powershell.exe -NoLogo -NoProfile -Sta -ExecutionPolicy Bypass -File `"%SCRIPT%`" %*`r`n" +
+               ")`r`n"
+    $needWriteCmd = $true
+    if (Test-Path -LiteralPath $cmdPath) {
+        $oldCmd = [IO.File]::ReadAllText($cmdPath)
+        if ($oldCmd -eq $cmdBody) { $needWriteCmd = $false }
+    }
+    if ($needWriteCmd) {
+        [IO.File]::WriteAllText($cmdPath, $cmdBody, (New-Object System.Text.UTF8Encoding($false)))
+        Write-Host "[+] Updated $cmdPath" -ForegroundColor Green
+    } else {
+        Write-Host "[+] $cmdPath is already up-to-date." -ForegroundColor Gray
+    }
+} else {
+    Write-Host "[!] Missing $clipPs1, skipping wez-clip-send.cmd" -ForegroundColor Yellow
+}
+
+$regKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment", $true)
+if ($regKey) {
+    try {
+        $rawUserPath = [string]$regKey.GetValue("Path", "", [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        $valKind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+        if ($regKey.GetValueNames() -contains "Path") {
+            $valKind = $regKey.GetValueKind("Path")
+        }
+        $normTarget = $wezBinLocal.TrimEnd('\')
+        $parts = @($rawUserPath -split ';' | Where-Object { $_ -ne "" })
+        $existsInPath = $false
+        foreach ($part in $parts) {
+            $expanded = [Environment]::ExpandEnvironmentVariables($part).TrimEnd('\')
+            if ($expanded -ieq $normTarget) {
+                $existsInPath = $true
+                break
+            }
+        }
+        if (-not $existsInPath) {
+            $newUserPath = if ($parts.Count -gt 0) { ($parts + $wezBinLocal) -join ';' } else { $wezBinLocal }
+            if ($rawUserPath -notmatch '%') {
+                [Environment]::SetEnvironmentVariable("Path", $newUserPath, "User")
+            } else {
+                $regKey.SetValue("Path", $newUserPath, $valKind)
+                Write-Host "[!] User PATH updated via Registry (ExpandString); reopen terminal if needed." -ForegroundColor Yellow
+            }
+            Write-Host "[+] Added $wezBinLocal to User PATH" -ForegroundColor Green
+        } else {
+            Write-Host "[+] $wezBinLocal already in User PATH" -ForegroundColor Gray
+        }
+    } finally {
+        $regKey.Close()
+    }
+}
+$sessParts = @($env:PATH -split ';' | Where-Object { $_ -ne "" })
+$sessHas = $false
+foreach ($sp in $sessParts) {
+    if ($sp.TrimEnd('\') -ieq $wezBinLocal.TrimEnd('\')) { $sessHas = $true; break }
+}
+if (-not $sessHas) {
+    $env:PATH = "$wezBinLocal;$env:PATH"
+}
 
 # 讓 fzf 使用 fd 來搜尋檔案，這樣會自動過濾掉被 git 忽略的內容
 $env:FZF_DEFAULT_COMMAND = 'fd --type f --strip-cwd-prefix --hidden --follow --exclude .git'

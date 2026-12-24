@@ -580,3 +580,8 @@ fi
 stty iutf8
 stty -ixon
 
+# Ensure ~/.local/bin is in PATH (shared by bash and zsh)
+case ":$PATH:" in
+    *":$HOME/.local/bin:"*) ;;
+    *) [ -d "$HOME/.local/bin" ] && export PATH="$HOME/.local/bin:$PATH" ;;
+esac
