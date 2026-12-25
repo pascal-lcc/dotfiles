@@ -1,4 +1,5 @@
 ﻿param(
+    [string]$Hostname = "",
     [ValidateSet("", "Mirrored", "NAT", "VirtioProxy")]
     [string]$NetworkingMode = "",
     [string]$Vlan10Cidr = "",
@@ -207,6 +208,28 @@ function Resolve-PveVlanCidr {
 Write-Host ""
 Write-Host "[*] 前置設定：先確認網路與 VLAN 參數，後續安裝將全程自動執行。" -ForegroundColor Cyan
 
+$selectedHostname = $Hostname
+if ([string]::IsNullOrWhiteSpace($selectedHostname)) {
+    if ($Unattended) {
+        $selectedHostname = "pve"
+    } else {
+        while ($true) {
+            $ansHost = Read-Host "[?] 請輸入 PVE 主機名稱（同時作為 WSL Distro 名稱）[Enter=預設 pve]"
+            if ([string]::IsNullOrWhiteSpace($ansHost)) {
+                $selectedHostname = "pve"
+                break
+            }
+            $cand = $ansHost.Trim().ToLowerInvariant()
+            if ($cand -match '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$') {
+                $selectedHostname = $cand
+                break
+            }
+            Write-Host "[-] 無效名稱：只能包含小寫英文、數字與連字號 (-)，且不能以 - 開頭或結尾。" -ForegroundColor Red
+        }
+    }
+}
+$pveInstDir = "$targetDir\$selectedHostname"
+
 $selectedNetMode = $NetworkingMode
 if ([string]::IsNullOrWhiteSpace($selectedNetMode)) {
     if ($Unattended) {
@@ -245,13 +268,13 @@ Write-Host ""
 
 # if (0) {
 
-if ($wslList -contains "pve") {
-    Write-Host "[!] 警告：系統中已經存在名為 'pve' 的 WSL 實例。" -ForegroundColor Yellow
+if ($wslList -contains $selectedHostname) {
+    Write-Host "[!] 警告：系統中已經存在名為 '$selectedHostname' 的 WSL 實例。" -ForegroundColor Yellow
     $choicePve = Read-Host "是否要刪除舊的 pve 並重新建立？(y/N)"
     if ($choicePve -eq 'y') {
         Write-Host "[*] 正在終止並註銷舊的 pve 實例..." -ForegroundColor Yellow
-        wsl --terminate pve 2>$null
-        wsl --unregister pve
+        wsl --terminate $selectedHostname 2>$null
+        wsl --unregister $selectedHostname
     } else {
         Write-Host "[-] 操作已取消，結束腳本。" -ForegroundColor Red
         exit
@@ -331,14 +354,14 @@ wsl --export $sourceDistro $tarPath
 Write-Host "[*] 清理來源發行版..." -ForegroundColor Yellow
 wsl --unregister $sourceDistro
 
-Write-Host "[*] 正在將 pve 匯入至目標路徑: $pveInstDir ..." -ForegroundColor Yellow
-wsl --import pve $pveInstDir $tarPath
+Write-Host "[*] 正在將 $selectedHostname 匯入至目標路徑: $pveInstDir ..." -ForegroundColor Yellow
+wsl --import $selectedHostname $pveInstDir $tarPath
 
 if (Test-Path $tarPath) {
     Remove-Item $tarPath -Force
 }
 
-Write-Host "[+] WSL pve 實例基礎匯入完成！" -ForegroundColor Green
+Write-Host "[+] WSL $selectedHostname 實例基礎匯入完成！" -ForegroundColor Green
 
 if ($shouldRestoreToTrue -and (Test-Path $wslConfigPath)) {
     $configContent = Get-Content $wslConfigPath -Raw
@@ -355,21 +378,16 @@ if (Test-Path $shFullPath) {
     $wslScriptPath = "/mnt/" + $shFullPath.Substring(0,1).ToLower() + $shFullPath.Substring(2).Replace('\', '/')
     Write-Host "script [$wslScriptPath]" -ForegroundColor Yellow
 
-    wsl -d pve -u root bash -c "
-        tr -d '\r' < '$wslScriptPath' > /root/init-pve.sh
-        chmod +x /root/init-pve.sh
-        PVE_NONINTERACTIVE=1 PVE_VLAN10_CIDR='$selectedVlan10' PVE_VLAN20_CIDR='$selectedVlan20' /root/init-pve.sh
-        rm /root/init-pve.sh
-    "
-    # wsl -d pve -u root bash -c "
+    wsl -d $selectedHostname -u root bash -c "tr -d '\r' < '$wslScriptPath' > /root/init-pve.sh && chmod +x /root/init-pve.sh && PVE_NONINTERACTIVE=1 PVE_HOSTNAME='$selectedHostname' PVE_VLAN10_CIDR='$selectedVlan10' PVE_VLAN20_CIDR='$selectedVlan20' /root/init-pve.sh; rm -f /root/init-pve.sh"
+    # wsl -d $selectedHostname -u root bash -c "
     #     tr -d '\r' < '$wslScriptPath' > /tmp/init-pve.sh
     #     chmod +x /tmp/init-pve.sh
     #     /tmp/init-pve.sh
     # "
     # Write-Host "[*] 正在將 [$shFullPath] init-pve.sh 傳入 pve 內部並執行初始化..." -ForegroundColor Yellow
     # # 透過管線傳入 WSL，並在 Linux 側即時移除所有 \r 字元後再交由 bash 執行
-    # Get-Content $shFullPath -Raw | wsl -d pve -u root bash -c "tr -d '\r' | bash"
-    # [System.IO.File]::ReadAllBytes($shFullPath) | wsl -d pve -u root bash -c " tr -d '\r' | tee /root/init-pve.sh | bash"
+    # Get-Content $shFullPath -Raw | wsl -d $selectedHostname -u root bash -c "tr -d '\r' | bash"
+    # [System.IO.File]::ReadAllBytes($shFullPath) | wsl -d $selectedHostname -u root bash -c " tr -d '\r' | tee /root/init-pve.sh | bash"
     Write-Host "[+] WSL 內部初始化腳本執行完畢！" -ForegroundColor Green
 } else {
     Write-Host "[-] 找不到初始化腳本: $shFullPath，跳過內部初始化。" -ForegroundColor Red
@@ -378,14 +396,14 @@ if (Test-Path $shFullPath) {
 # 串接執行核心與模組更新腳本
 if (Test-Path $updateScriptFullPath) {
     Write-Host "[*] 正在執行核心與 ZFS 模組更新腳本..." -ForegroundColor Cyan
-    & $updateScriptFullPath -NetworkingMode $selectedNetMode -Unattended:$Unattended
+    & $updateScriptFullPath -DistroName $selectedHostname -NetworkingMode $selectedNetMode -Unattended:$Unattended
 } else {
     Write-Warning "[-] 找不到更新腳本：$updateScriptFullPath"
 }
 #
 # 6. 重啟 WSL 實例使設定生效
-Write-Host "[*] 正在重啟 pve 實例（wsl --terminate）..." -ForegroundColor Yellow
-wsl --terminate pve
+Write-Host "[*] 正在重啟 $selectedHostname 實例（wsl --terminate）..." -ForegroundColor Yellow
+wsl --terminate $selectedHostname
 Write-Host "[+] pve 實例已成功重啟，所有基礎設定與網路已生效！" -ForegroundColor Cyan
 
 

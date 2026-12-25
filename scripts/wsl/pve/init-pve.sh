@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -e
 
-PVE_HOSTNAME="pve"
+PVE_HOSTNAME="${PVE_HOSTNAME:-pve}"
 
 # 自動取得系統 Debian 代號 (例如 trixie, bookworm)
 # 1. 自動從系統讀取代號
@@ -420,9 +420,10 @@ function setup_wsl_conf() {
     # 建立一個開機自動修復 hosts 的輕量腳本
     sudo tee /usr/local/bin/fix-pve-hosts.sh >/dev/null << 'EOF'
 #!/usr/bin/env bash
+HOST=$(tr -d ' \t\r\n' < /etc/hostname 2>/dev/null || hostname)
 CUR_IP=$(ip -4 addr show up scope global 2>/dev/null | grep -oP '(?<=inet\s)\d+(\.\d+){3}' | head -n 1)
-if [ -n "$CUR_IP" ]; then
-    sed -i "s/.*pve.*/$CUR_IP\tpve.proxmox.com pve/g" /etc/hosts
+if [ -n "$HOST" ] && [ -n "$CUR_IP" ]; then
+    sed -i "s/.*\b${HOST}\b.*/$CUR_IP\t${HOST}.proxmox.com ${HOST}/g" /etc/hosts
 fi
 EOF
     sudo chmod +x /usr/local/bin/fix-pve-hosts.sh
@@ -464,6 +465,8 @@ function main() {
     apply_system_optimizations
     patch_pve_ui
     cleanup_enterprise_repo
+    # 所有套件安裝/清理完畢後再寫一次 /etc/resolv.conf，避免被套件動到或移除
+    setup_resolv
     echo "[+] PVE 完整環境與所有附加套件安裝設定完畢！"
 }
 
