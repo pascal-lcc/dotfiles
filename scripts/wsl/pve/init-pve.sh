@@ -425,6 +425,10 @@ CUR_IP=$(ip -4 addr show up scope global 2>/dev/null | grep -oP '(?<=inet\s)\d+(
 if [ -n "$HOST" ] && [ -n "$CUR_IP" ]; then
     sed -i "s/.*\b${HOST}\b.*/$CUR_IP\t${HOST}.proxmox.com ${HOST}/g" /etc/hosts
 fi
+if [ ! -s /etc/resolv.conf ]; then
+    rm -f /etc/resolv.conf
+    printf 'nameserver 8.8.8.8\nnameserver 1.1.1.1\n' > /etc/resolv.conf
+fi
 EOF
     sudo chmod +x /usr/local/bin/fix-pve-hosts.sh
 
