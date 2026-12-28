@@ -1,9 +1,10 @@
-﻿param(
+param(
     [string]$Hostname = "",
     [ValidateSet("", "Mirrored", "NAT", "VirtioProxy")]
     [string]$NetworkingMode = "",
     [string]$Vlan10Cidr = "",
     [string]$Vlan20Cidr = "",
+    [string]$InstallDrive = "",
     [switch]$Unattended
 )
 
@@ -12,7 +13,51 @@
 # ==========================================
 
 $scriptDir   = $PSScriptRoot
-$targetDrive = if (Test-Path "D:") { "D:" } else { "C:" }
+function Resolve-TargetDrive {
+    param(
+        [string]$RequestedDrive = "",
+        [string]$Label = "安裝目標磁碟",
+        [bool]$IsUnattended = $false
+    )
+    $drives = @(Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Root -match '^[A-Za-z]:\\$' } | Sort-Object Name)
+    $driveLetters = @($drives | ForEach-Object { $_.Name.ToUpperInvariant() })
+    $defaultLetter = if ($driveLetters -contains "D") { "D" } elseif ($driveLetters -contains "C") { "C" } else { $driveLetters[0] }
+
+    if (-not [string]::IsNullOrWhiteSpace($RequestedDrive)) {
+        $req = ($RequestedDrive.Trim().TrimEnd('\', '/')).TrimEnd(':').ToUpperInvariant()
+        if ($driveLetters -contains $req) {
+            return "${req}:"
+        }
+        Write-Host "[-] 指定的磁碟 ${req}: 不存在或不可用（可用: $($driveLetters -join ', ')）。" -ForegroundColor Red
+        if ($IsUnattended) {
+            throw "無人值守模式下指定的 -InstallDrive '$RequestedDrive' 無效。"
+        }
+    }
+
+    if ($IsUnattended) {
+        return "${defaultLetter}:"
+    }
+
+    Write-Host "[*] 可用磁碟清單：" -ForegroundColor Cyan
+    foreach ($d in $drives) {
+        $freeGb = if ($null -ne $d.Free) { "{0:N1} GB 可用" -f ($d.Free / 1GB) } else { "" }
+        $tag = if ($d.Name.ToUpperInvariant() -eq $defaultLetter) { " [預設]" } else { "" }
+        Write-Host ("    {0}: {1}{2}" -f $d.Name.ToUpperInvariant(), $freeGb, $tag)
+    }
+
+    while ($true) {
+        $ans = Read-Host "[?] 請選擇 $Label [Enter=預設 ${defaultLetter}:]"
+        if ([string]::IsNullOrWhiteSpace($ans)) {
+            return "${defaultLetter}:"
+        }
+        $pick = ($ans.Trim().TrimEnd('\', '/')).TrimEnd(':').ToUpperInvariant()
+        if ($driveLetters -contains $pick) {
+            return "${pick}:"
+        }
+        Write-Host "[-] 無效的磁碟代號 '$ans'，請輸入: $($driveLetters -join ', ')" -ForegroundColor Red
+    }
+}
+$targetDrive = Resolve-TargetDrive -RequestedDrive $InstallDrive -Label "PVE WSL 磁碟" -IsUnattended ([bool]$Unattended)
 $targetDir   = "$targetDrive\Wsl\disk"
 $pveInstDir  = "$targetDir\pve"
 $tarPath     = "$targetDir\pve_temp.tar"

@@ -25,6 +25,10 @@ Deploy a Proxmox VE environment with ZFS storage on Windows WSL2 without manuall
 ```powershell
 iex (irm "https://raw.githubusercontent.com/pascal-lcc/dotfiles/main/scripts/wsl/pve/Install-PveZfs.ps1")
 ```
+**Specify install drive (default: D: → C: when pressing Enter):**
+```powershell
+& ([scriptblock]::Create((irm "https://raw.githubusercontent.com/pascal-lcc/dotfiles/main/scripts/wsl/pve/Install-PveZfs.ps1"))) -InstallDrive E
+```
 
 **Unattended (pre-configured defaults):**
 ```powershell
@@ -36,8 +40,21 @@ try { & $s -NetworkingMode Mirrored -Vlan10Cidr "10.10.10.1/24" -Vlan20Cidr "10.
 ### 3. 🚀 Windows 11 Dotfiles Quick Setup (No Git Required)
 If you are on a fresh Windows 11 machine without Git pre-installed, you can quickly download, extract, and deploy these dotfiles using a single PowerShell command:
 
+**Interactive (no Git required; prompts for Scoop install drive if not installed, default: D: → C: when pressing Enter):**
 ```powershell
 iex (irm "https://raw.githubusercontent.com/pascal-lcc/dotfiles/main/scripts/setup-dotfiles.ps1")
+```
+
+**Specify Scoop install drive (remote):**
+```powershell
+& ([scriptblock]::Create((irm "https://raw.githubusercontent.com/pascal-lcc/dotfiles/main/scripts/setup-dotfiles.ps1"))) -InstallDrive E
+```
+
+**Local execution (if repo is already cloned):**
+```powershell
+.\scripts\deploy.ps1
+.\scripts\deploy.ps1 -InstallDrive E
+.\scripts\deploy.ps1 -InstallDrive E -Unattended
 ```
 
 ### 4. 🐧 Linux Dotfiles Quick Setup (No Git Required)

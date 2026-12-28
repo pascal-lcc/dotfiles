@@ -1,4 +1,4 @@
-﻿param (
+param (
     [switch]$AllUsers
 )
 
@@ -91,11 +91,38 @@ function Initialize-ScoopPath {
 
     # 5. 優先權 D: 全都找不到，定義預設目標路徑
     Write-Host "[!] No existing Scoop detected. Defining new target..." -ForegroundColor Yellow
-    if (Test-Path "D:") {
-        $global:TARGET_SCOOP = "D:\Scoop"
-    } else {
-        $global:TARGET_SCOOP = "C:\Scoop"
+    $drives = @(Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Root -match '^[A-Za-z]:\\$' } | Sort-Object Name)
+    $driveLetters = @($drives | ForEach-Object { $_.Name.ToUpperInvariant() })
+    $defaultLetter = if ($driveLetters -contains "D") { "D" } elseif ($driveLetters -contains "C") { "C" } else { $driveLetters[0] }
+    $pickedLetter = ""
+    if (-not [string]::IsNullOrWhiteSpace($InstallDrive)) {
+        $req = ($InstallDrive.Trim().TrimEnd('\', '/')).TrimEnd(':').ToUpperInvariant()
+        if ($driveLetters -contains $req) { $pickedLetter = $req }
+        else { Write-Host "[-] 指定的磁碟 ${req}: 不存在，改為手動選擇。" -ForegroundColor Red }
     }
+    if ([string]::IsNullOrWhiteSpace($pickedLetter)) {
+        if ($Unattended) {
+            $pickedLetter = $defaultLetter
+        } else {
+            Write-Host "[*] 可用磁碟清單：" -ForegroundColor Cyan
+            foreach ($d in $drives) {
+                $freeGb = if ($null -ne $d.Free) { "{0:N1} GB 可用" -f ($d.Free / 1GB) } else { "" }
+                $tag = if ($d.Name.ToUpperInvariant() -eq $defaultLetter) { " [預設]" } else { "" }
+                Write-Host ("    {0}: {1}{2}" -f $d.Name.ToUpperInvariant(), $freeGb, $tag)
+            }
+            while ([string]::IsNullOrWhiteSpace($pickedLetter)) {
+                $ans = Read-Host "[?] 請選擇 Scoop 安裝磁碟 [Enter=預設 ${defaultLetter}:]"
+                if ([string]::IsNullOrWhiteSpace($ans)) {
+                    $pickedLetter = $defaultLetter
+                } else {
+                    $pick = ($ans.Trim().TrimEnd('\', '/')).TrimEnd(':').ToUpperInvariant()
+                    if ($driveLetters -contains $pick) { $pickedLetter = $pick }
+                    else { Write-Host "[-] 無效的磁碟代號 '$ans'，請輸入: $($driveLetters -join ', ')" -ForegroundColor Red }
+                }
+            }
+        }
+    }
+    $global:TARGET_SCOOP = "${pickedLetter}:\Scoop"
     
     if ($AllUsers) {
         $env:SCOOP_GLOBAL = $global:TARGET_SCOOP

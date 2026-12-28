@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     PVE WSL ZFS 遠端一鍵安裝引導程式 (Bootstrap)
 .DESCRIPTION
@@ -7,6 +7,7 @@
 
 [CmdletBinding()]
 param(
+    [string]$InstallDrive = "",
     [ValidateSet("", "Mirrored", "NAT", "VirtioProxy")]
     [string]$NetworkingMode = "",
     [string]$Vlan10Cidr = "",
@@ -65,7 +66,7 @@ try {
     if (-not [string]::IsNullOrWhiteSpace($Vlan10Cidr))     { $mainArgs['Vlan10Cidr']     = $Vlan10Cidr }
     if (-not [string]::IsNullOrWhiteSpace($Vlan20Cidr))     { $mainArgs['Vlan20Cidr']     = $Vlan20Cidr }
     if ($Unattended)                                       { $mainArgs['Unattended']     = $true }
-    & $MainScript @mainArgs
+    & $MainScript @mainArgs -InstallDrive $InstallDrive
 
 } finally {
     # 4. 清理機制：無論成功或發生錯誤，結束前自動刪除暫存資料夾

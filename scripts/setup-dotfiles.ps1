@@ -1,3 +1,7 @@
+param(
+    [string]$InstallDrive = "",
+    [switch]$Unattended
+)
 # =========================================================
 # setup-dotfiles.ps1
 # 免 Git 下載並執行 Windows 11 Dotfiles 部署
@@ -26,10 +30,18 @@ try {
     # 切換至暫存區的 scripts 目錄，呼叫 deploy.ps1
     Set-Location $scriptDir
 
+    $deployArgs = @("-ExecutionPolicy", "Bypass", "-File", "deploy.ps1")
+    if (-not [string]::IsNullOrWhiteSpace($InstallDrive)) {
+        $deployArgs += @("-InstallDrive", $InstallDrive)
+    }
+    if ($Unattended) {
+        $deployArgs += "-Unattended"
+    }
+
     if (Get-Command pwsh -ErrorAction SilentlyContinue) {
-        pwsh -ExecutionPolicy Bypass -File "deploy.ps1"
+        & pwsh @deployArgs
     } else {
-        powershell -ExecutionPolicy Bypass -File "deploy.ps1"
+        & powershell @deployArgs
     }
 }
 finally {
