@@ -414,8 +414,8 @@ if command -v nvim >/dev/null 2>&1;  then
     alias vim='nvim'
     # 封裝一個 alias 來處理顏色欺騙與還原
     nvim_wrapper() {
-        # 如果在 Tmux 內，我們進去前先換成通用 TERM
-        if [ -n "$TMUX" ]; then
+        # 如果在 Tmux 內（含 tmux+ssh），進去前先換成通用 TERM
+        if [ -n "${TMUX-}" ] || [ "${IN_TMUX:-}" = "1" ]; then
             # 這是為了讓 Tmux 與遠端 Terminfo 穩定
             # 但進入 nvim 後，nvim 會讀取你的 init.lua (set termguicolors)
             # 來重新開啟 TrueColor 支援，這樣就不會破圖
@@ -465,43 +465,53 @@ if [[ $- == *i* ]] && command -v fastfetch >/dev/null 2>&1; then
 fi
 
 detect_tmux() {
-    if [ -z "$TMUX" ]; then
-        local term_id=""
-        
-        # 發送設備屬性查詢 (Device Attributes)
-        printf '\e[>c'
+    local do_bind=0
+    [ "${1:-}" = "bind" ] && do_bind=1
 
-        # 根據不同的 Shell 執行不同的 read 語法
-        if [ -n "$ZSH_VERSION" ]; then
-            # Zsh: -d 指定結束符號，-t 指定秒數 (zsh 的 -t 單位是秒)
-            read -s -t 0.1 -d 'c' term_id 2>/dev/null
-        elif [ -n "$BASH_VERSION" ]; then
-            # Bash: -d 指定結束符號，-t 指定秒數
-            read -s -t 0.1 -d 'c' term_id 2>/dev/null
-        else
-            # 針對純 sh 或 dash (POSIX)
-            # POSIX read 不支援 -t 或 -d，通常只能靠 stty 配合
-            # 但既然你主要是 zsh/bash，這裡做簡單 fallback
-            read term_id 2>/dev/null
+    # 1) 已經有快取結果就直接用（不再發 \e[>c）
+    if [ "${IN_TMUX:-}" = "1" ]; then
+        return 0
+    elif [ "${IN_TMUX:-}" = "0" ]; then
+        return 1
+    fi
+
+    # 2) 真實 TMUX socket
+    if [ -n "${TMUX-}" ]; then
+        local sock="${TMUX%%,*}"
+        if [ -n "$sock" ] && [ -S "$sock" ]; then
+            export IN_TMUX=1
+            return 0
         fi
+    fi
 
-        # 檢查回傳值是否包含 Tmux 的特徵碼 84
+    # 3) 沒 TMUX 且沒 IN_TMUX 時，才透過 /dev/tty 發 Device Attributes 查詢
+    if [ -r /dev/tty ] && [ -w /dev/tty ]; then
+        local term_id=""
+        printf '\e[>c' > /dev/tty 2>/dev/null || true
+        if [ -n "${ZSH_VERSION-}" ] || [ -n "${BASH_VERSION-}" ]; then
+            read -s -t 0.1 -d 'c' term_id < /dev/tty 2>/dev/null || true
+        else
+            read term_id < /dev/tty 2>/dev/null || true
+        fi
         case "$term_id" in
             *">84;"*)
-                export TMUX="detected-by-id-84"
-                
-                # 針對 Zsh 額外綁定按鍵
-                if [ -n "$ZSH_VERSION" ]; then
-                    bindkey '^[[1~' beginning-of-line
-                    bindkey '^[[4~' end-of-line
-                # 針對 Bash 額外綁定按鍵
-                elif [ -n "$BASH_VERSION" ]; then
-                    bind '"\e[1~": beginning-of-line'
-                    bind '"\e[4~": end-of-line'
+                export IN_TMUX=1
+                if [ "$do_bind" -eq 1 ]; then
+                    if [ -n "${ZSH_VERSION-}" ]; then
+                        bindkey '^[[1~' beginning-of-line
+                        bindkey '^[[4~' end-of-line
+                    elif [ -n "${BASH_VERSION-}" ]; then
+                        bind '"\e[1~": beginning-of-line'
+                        bind '"\e[4~": end-of-line'
+                    fi
                 fi
+                return 0
                 ;;
         esac
     fi
+
+    export IN_TMUX=0
+    return 1
 }
 
 get_wez_val() {
@@ -515,7 +525,7 @@ get_wez_val() {
 
     local osc_seq="1337;SetUserVar=SYNC_TERM=$b64_val"
 
-    if [ -n "$TMUX" ]; then
+    if [ -n "${TMUX-}" ] || [ "${IN_TMUX:-}" = "1" ]; then
         printf "\033Ptmux;\033\033]${osc_seq}\007\033\\"
     else
         printf "\033]${osc_seq}\007"
@@ -555,8 +565,8 @@ get_wez_val() {
         if [[ -n "$brand" ]]; then
             export TERM_BRAND="$brand"
 
-            # 暫時保留，之後再處理 tmux
-            if [ -n "$TMUX" ]; then
+            # 僅在有真實本機 tmux socket 時才寫入 tmux 環境
+            if [ -n "${TMUX-}" ] && [ -S "${TMUX%%,*}" ]; then
                 tmux set-environment -g TERM_BRAND "$brand"
             fi
 
@@ -577,7 +587,7 @@ if command -v fnm >/dev/null 2>&1; then
 fi
 
 if [[ $- == *i* ]]; then
-    detect_tmux
+    detect_tmux bind
     get_wez_val
 fi
 

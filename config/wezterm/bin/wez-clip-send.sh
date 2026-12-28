@@ -51,12 +51,64 @@ progress_clear() {
     fi
 }
 
+# 僅在真實 tmux socket 或可查詢的 client_tty 存在時回傳 0，避免假 TMUX 誤包 DCS
+detect_tmux() {
+    # 1) 已經有環境變數快取（common_all.sh 判斷過）就直接用
+    if [ "${IN_TMUX:-}" = "1" ]; then
+        return 0
+    elif [ "${IN_TMUX:-}" = "0" ]; then
+        return 1
+    fi
+
+    # 2) 遠端沒 common_all.sh 時，改讀該 SSH shell (PPID) 的快取檔
+    local cache_file="/tmp/.in_tmux_${PPID:-$$}"
+    if [ -r "$cache_file" ]; then
+        local cached=""
+        IFS= read -r cached < "$cache_file" || true
+        if [ "$cached" = "1" ]; then
+            export IN_TMUX=1
+            return 0
+        elif [ "$cached" = "0" ]; then
+            export IN_TMUX=0
+            return 1
+        fi
+    fi
+
+    # 3) 真實 TMUX socket 或舊版 detected-by-id-84 相容
+    if [ -n "${TMUX-}" ]; then
+        local sock="${TMUX%%,*}"
+        if [ "$TMUX" = "detected-by-id-84" ] || { [ -n "$sock" ] && [ -S "$sock" ]; }; then
+            export IN_TMUX=1
+            return 0
+        fi
+    fi
+
+    # 4) 透過 /dev/tty 發 Device Attributes 查詢，並寫入快取檔
+    local result=0
+    if [ -r /dev/tty ] && [ -w /dev/tty ]; then
+        local term_id=""
+        printf '\e[>c' > /dev/tty 2>/dev/null || true
+        if [ -n "${ZSH_VERSION-}" ] || [ -n "${BASH_VERSION-}" ]; then
+            read -s -t 0.1 -d 'c' term_id < /dev/tty 2>/dev/null || true
+        else
+            read term_id < /dev/tty 2>/dev/null || true
+        fi
+        case "$term_id" in
+            *">84;"*) result=1 ;;
+        esac
+    fi
+
+    export IN_TMUX="$result"
+    printf '%s\n' "$result" > "$cache_file" 2>/dev/null || true
+    [ "$result" -eq 1 ]
+}
+
 notify_wezterm_err() {
     local emsg="$1"
     local tty_out="${TARGET_TTY:-/dev/tty}"
     [ -w "$tty_out" ] || tty_out="/dev/tty"
     if [ -w "$tty_out" ]; then
-        if [ -n "${TMUX-}" ]; then
+        if detect_tmux; then
             printf '\033Ptmux;\033\033]777;notify;wez-clip-send;%s\007\033\\' "$emsg" > "$tty_out" 2>/dev/null || true
         else
             printf '\033]777;notify;wez-clip-send;%s\007' "$emsg" > "$tty_out" 2>/dev/null || true
@@ -636,20 +688,15 @@ pick_entries() {
                         fi
                     else
                         local target_file="${paths[$cursor]}"
+                        FORCE_FILE=0
                         if [ ! -r "$target_file" ]; then
                             msg="權限不足，無法讀取檔案: $target_file"
                             continue
                         fi
-                        # 直接 Enter/y 單檔時，若為 binary (含 NUL 或非文字) 自動轉為 copy file
+                        # 直接 Enter/y 單檔時，與 CLI 模式統一：僅在含 NUL byte 時自動轉為 copy file
                         if [ -f "$target_file" ] && [ "$FORCE_FILE" -eq 0 ]; then
-                            if LC_ALL=C grep -q $'\x00' -- "$target_file" 2>/dev/null; then
+                            if [ "$(LC_ALL=C tr -cd '\0' < "$target_file" 2>/dev/null | wc -c)" -gt 0 ]; then
                                 FORCE_FILE=1
-                            elif command -v file >/dev/null 2>&1; then
-                                local mime=""
-                                mime="$(file -b --mime-encoding -- "$target_file" 2>/dev/null || true)"
-                                if [ "$mime" = "binary" ]; then
-                                    FORCE_FILE=1
-                                fi
                             fi
                         fi
                         args=("$target_file")
@@ -847,7 +894,7 @@ send_record() {
     local outer_b64 osc_seq
     outer_b64="$(b64_str "$1")"
     osc_seq="1337;SetUserVar=CLIP=${outer_b64}"
-    if [ -n "${TMUX-}" ]; then
+    if detect_tmux; then
         emit_raw "$(printf '\033Ptmux;\033\033]%s\007\033\\' "$osc_seq")"
     else
         emit_raw "$(printf '\033]%s\007' "$osc_seq")"

@@ -105,7 +105,7 @@ send_to_term() {
     fi
 
     # 3. 直接噴發，不經過中間變數轉手，避免 Zsh 轉義符被吃掉
-    if [[ -n "$TMUX" ]]; then
+    if [[ -n "$TMUX" || "${IN_TMUX:-}" == "1" ]]; then
         # 這裡最關鍵：我們直接在 printf 裡面寫死封裝格式
         # \x1b 是 ESC, \x07 是 BEL (即 \a)
         printf "\x1bPtmux;\x1b\x1b]%s\x07\x1b\\" "1337;$payload"
@@ -122,7 +122,7 @@ _sync_wezterm_state() {
     send_to_term "PROG" "$ctx" "SetUserVar"
     
     # 如果在 Tmux 裡，額外發送協定標題供 Tmux 存檔 (@pane_ctx)
-    [ -n "$TMUX" ] && send_to_osc "#$ctx" "2"
+    [[ -n "$TMUX" || "${IN_TMUX:-}" == "1" ]] && send_to_osc "#$ctx" "2"
 }
 
 send_to_osc() {
@@ -177,7 +177,7 @@ _sync_preexec() {
 
     __CURRENT_PANE_CTX="$final_cmd"
     send_to_term "PROG" "$__CURRENT_PANE_CTX" "SetUserVar"
-    [ -n "$TMUX" ] && send_to_osc "#${__CURRENT_PANE_CTX}"
+    [[ -n "$TMUX" || "${IN_TMUX:-}" == "1" ]] && send_to_osc "#${__CURRENT_PANE_CTX}"
     # if [[ -n "$TMUX" ]]; then
     #     echo "AA Gained at $(date +%T) : $__CURRENT_PANE_CTX" >> /tmp/zsh_focus.log
     #     printf "\033]2;#%s\007" "$__CURRENT_PANE_CTX"
@@ -190,7 +190,7 @@ _sync_precmd() {
     __LAST_PANE_CTX="$__CURRENT_PANE_CTX" 
     __CURRENT_PANE_CTX="sh"
     send_to_term "PROG" "$__CURRENT_PANE_CTX" "SetUserVar"
-    [ -n "$TMUX" ] && send_to_osc "#${__CURRENT_PANE_CTX}"
+    [[ -n "$TMUX" || "${IN_TMUX:-}" == "1" ]] && send_to_osc "#${__CURRENT_PANE_CTX}"
     # printf '\e[?1004h'
 }
 
