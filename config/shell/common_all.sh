@@ -402,7 +402,11 @@ fi
 if command -v nvim >/dev/null 2>&1;  then
     # unalias nvim
     unalias nvim 2>/dev/null
-    _NVIM_BIN=$(command -v nvim)
+    if [ -x /usr/local/bin/nvim ]; then
+        _NVIM_BIN="/usr/local/bin/nvim"
+    else
+        _NVIM_BIN=$(command -v nvim)
+    fi
     export EDITOR="$_NVIM_BIN"
     export VISUAL="$_NVIM_BIN"
     alias nvim="$_NVIM_BIN"

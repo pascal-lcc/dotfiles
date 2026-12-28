@@ -44,6 +44,25 @@ trap 'cleanup INT' INT
 
 set -e
 
+detect_container_virt() {
+    local virt=""
+    if [ -f "/.dockerenv" ] || [ -f "/run/.containerenv" ]; then
+        echo "docker"
+        return 0
+    fi
+    if command -v systemd-detect-virt >/dev/null 2>&1; then
+        virt="$(systemd-detect-virt 2>/dev/null || true)"
+        case "$virt" in
+            docker|lxc|container*) echo "$virt"; return 0 ;;
+        esac
+    fi
+    if grep -qaE 'docker|containerd|kubepods|lxc' /proc/1/cgroup 2>/dev/null; then
+        echo "container"
+        return 0
+    fi
+    echo "none"
+}
+
 SOFT_ERROR_COUNT=0
 try_run() {
     local desc=$1
@@ -368,49 +387,75 @@ install_pkg() {
 # ----------------------------------------------------------------
 deploy_neovim_stable() {
     echo "--- [Stable] Neovim Versioned Deployment ---"
-    # 1. 環境與依賴準備
-    local arch=$(uname -m)
+
+    local arch
+    arch=$(uname -m)
     local nvim_arch="x86_64"
     [[ "$arch" == "aarch64" ]] && nvim_arch="arm64"
 
     local fuse_pkg="libfuse2"
     [ -n "$(command -v dnf)" ] && fuse_pkg="fuse-libs"
     [ -n "$(command -v pacman)" ] && fuse_pkg="fuse2"
-    install_pkg "$fuse_pkg"
+    if ! install_pkg "$fuse_pkg"; then
+        if [ "$fuse_pkg" = "libfuse2" ] && command -v apt-get >/dev/null 2>&1; then
+            echo "Warning: $fuse_pkg 安裝失敗，嘗試改裝 libfuse2t64 (非致命)..."
+            sudo apt-get install -y libfuse2t64 || true
+        else
+            echo "Warning: $fuse_pkg 安裝失敗（非致命，繼續部署 Neovim）"
+        fi
+        SOFT_ERROR_COUNT=$((${SOFT_ERROR_COUNT:-0} + 1))
+    fi
     install_pkg "jq"
 
-    # 2. 定義目錄與路徑 (集中化管理)
     local BASE_DIR="/opt/nvim-releases"
     local LINK_PATH="/usr/local/bin/nvim"
     sudo mkdir -p "$BASE_DIR"
 
-    # 3. 獲取遠端版本
-    local remote_tag=$(curl -s "https://api.github.com/repos/neovim/neovim/releases/latest" | jq -r '.tag_name')
-    local TARGET_APPIMAGE="$BASE_DIR/nvim-${remote_tag}.appimage"
+    local remote_tag
+    remote_tag=$(curl -fsSL "https://api.github.com/repos/neovim/neovim/releases/latest" | jq -r '.tag_name')
+    local target_appimage="$BASE_DIR/nvim-${remote_tag}.appimage"
 
-    # 4. 檢查「該版本」是否已存在
-    if [ ! -f "$TARGET_APPIMAGE" ]; then
+    if [ ! -f "$target_appimage" ]; then
         echo "🚀 Downloading Neovim $remote_tag..."
         local download_url="https://github.com/neovim/neovim/releases/download/${remote_tag}/nvim-linux-${nvim_arch}.appimage"
-        sudo curl -fLo "$TARGET_APPIMAGE" "$download_url"
-        sudo chmod +x "$TARGET_APPIMAGE"
+        sudo curl -fLo "$target_appimage" "$download_url"
+        sudo chmod +x "$target_appimage"
     else
         echo "📦 Version $remote_tag already exists in $BASE_DIR."
     fi
 
-    # 5. 更新連結 (Link Switching)
-    local current_link=$(readlink -f "$LINK_PATH" 2>/dev/null)
-    if [ "$current_link" != "$TARGET_APPIMAGE" ]; then
+    local target_bin="$target_appimage"
+    if [ -c /dev/fuse ]; then
+        echo "🔗 [FUSE Ready] Using AppImage ($remote_tag)"
+    else
+        local extract_dir="${BASE_DIR}/${remote_tag}"
+        if [ ! -x "${extract_dir}/AppRun" ]; then
+            echo "📦 [No FUSE] Extracting AppImage to ${extract_dir}..."
+            local tmp_dir
+            tmp_dir=$(mktemp -d /tmp/nvim-extract.XXXXXX)
+            (cd "$tmp_dir" && "$target_appimage" --appimage-extract >/dev/null)
+            sudo mkdir -p "$extract_dir"
+            sudo rsync -a "$tmp_dir/squashfs-root/" "$extract_dir/"
+            rm -rf -- "$tmp_dir"
+        fi
+        target_bin="${extract_dir}/AppRun"
+        echo "🔗 [No FUSE] Using extracted AppRun ($remote_tag)"
+    fi
+
+    local current_link
+    current_link=$(readlink -f "$LINK_PATH" 2>/dev/null || true)
+    if [ "$current_link" != "$target_bin" ]; then
         echo "🔗 Switching symlink to $remote_tag"
-        sudo ln -sf "$TARGET_APPIMAGE" "$LINK_PATH"
+        sudo ln -sfn "$target_bin" "$LINK_PATH"
         echo "✅ Neovim is now $remote_tag"
     else
         echo "✨ $LINK_PATH is already pointing to $remote_tag."
     fi
 
-    # 6. 自動清理舊版本，僅保留最新 3 份 stable AppImage
+    # 6. 自動清理舊版本，僅保留最新 3 份 stable AppImage（及對應解包目錄）
     local keep_count=3
-    local active_target=$(readlink -f "$LINK_PATH" 2>/dev/null || true)
+    local active_target
+    active_target=$(readlink -f "$LINK_PATH" 2>/dev/null || true)
     local -a releases=()
     while IFS= read -r file; do
         [ -n "$file" ] && releases+=("$file")
@@ -418,14 +463,21 @@ deploy_neovim_stable() {
 
     local total=${#releases[@]}
     if ((total > keep_count)); then
-        local idx old_file
+        local idx old_file old_tag old_dir
         for ((idx = keep_count; idx < total; idx++)); do
             old_file="${releases[idx]}"
-            if [ -n "$active_target" ] && [ "$old_file" = "$active_target" ]; then
+            old_tag="${old_file##*/nvim-}"
+            old_tag="${old_tag%.appimage}"
+            old_dir="${BASE_DIR}/${old_tag}"
+            if [ -n "$active_target" ] && { [ "$old_file" = "$active_target" ] || [ "$active_target" = "${old_dir}/AppRun" ]; }; then
                 continue
             fi
             echo "🧹 Removing old Neovim release: $old_file"
             sudo rm -f "$old_file"
+            if [ -d "$old_dir" ]; then
+                echo "🧹 Removing old Neovim extract dir: $old_dir"
+                sudo rm -rf "$old_dir"
+            fi
         done
     fi
 }
@@ -995,6 +1047,12 @@ deploy_ssh() {
 }
 
 check_and_install_zfs() {
+    local container_virt=""
+    container_virt="$(detect_container_virt)"
+    if [ "$container_virt" != "none" ]; then
+        echo "🔹 偵測到容器環境 ($container_virt)，跳過 ZFS 工具安裝與檢查。"
+        return 0
+    fi
     echo "--- Checking ZFS Support (Built-in or Module) ---"
 
     if command -v systemd-detect-virt >/dev/null 2>&1; then
