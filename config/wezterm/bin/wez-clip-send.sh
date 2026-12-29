@@ -65,10 +65,10 @@ detect_tmux() {
     if [ -r "$cache_file" ]; then
         local cached=""
         IFS= read -r cached < "$cache_file" || true
-        if [ "$cached" = "1" ]; then
+        if [ "$cached" = "1" ] || [ "$cached" = "export IN_TMUX=1" ]; then
             export IN_TMUX=1
             return 0
-        elif [ "$cached" = "0" ]; then
+        elif [ "$cached" = "0" ] || [ "$cached" = "export IN_TMUX=0" ]; then
             export IN_TMUX=0
             return 1
         fi
@@ -99,7 +99,7 @@ detect_tmux() {
     fi
 
     export IN_TMUX="$result"
-    printf '%s\n' "$result" > "$cache_file" 2>/dev/null || true
+    printf 'export IN_TMUX=%s\n' "$result" > "$cache_file" 2>/dev/null || true
     [ "$result" -eq 1 ]
 }
 

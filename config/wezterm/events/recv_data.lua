@@ -1625,17 +1625,17 @@ local function inject_wcs_into_pane(window, pane, mode)
 
     local tail_cmd
     if mode == "run" then
-        tail_cmd = "alias wcp=/tmp/wez-clip-send.sh && /tmp/wez-clip-send.sh"
+        tail_cmd = "wcp() { /tmp/wez-clip-send.sh \"$@\"; if [ -f \"/tmp/.in_tmux_$$\" ]; then . \"/tmp/.in_tmux_$$\" && rm -f \"/tmp/.in_tmux_$$\"; fi; } && /tmp/wez-clip-send.sh"
     elseif mode == "cleanup" then
         tail_cmd = "rm -f /tmp/.wcs.sig && /tmp/wez-clip-send.sh --cleanup"
     else
-        tail_cmd = "alias wcp=/tmp/wez-clip-send.sh && echo '[wcp] ready: /tmp/wez-clip-send.sh (alias: wcp)'"
+        tail_cmd = "wcp() { /tmp/wez-clip-send.sh \"$@\"; if [ -f \"/tmp/.in_tmux_$$\" ]; then . \"/tmp/.in_tmux_$$\" && rm -f \"/tmp/.in_tmux_$$\"; fi; } && echo '[wcp] ready: /tmp/wez-clip-send.sh (alias: wcp)'"
     end
 
     -- Quiet receiver: suppress echo inside a subshell while sed collects base64 lines,
     -- restoring echo via trap on normal exit, error, or Ctrl+C.
     local header_cmd = string.format(
-        "{ (stty -echo 2>/dev/null; trap 'stty echo 2>/dev/null' EXIT INT TERM; printf '[wcs] receiving...\\n'; sed -n '/^__WCS_EOF__$/q;p' > /tmp/.wcs.b64) && (base64 -d < /tmp/.wcs.b64 2>/dev/null || base64 -D < /tmp/.wcs.b64) | gzip -dc > /tmp/wez-clip-send.sh.tmp && mv -f /tmp/wez-clip-send.sh.tmp /tmp/wez-clip-send.sh && chmod +x /tmp/wez-clip-send.sh && printf '%%s\\n' '%s' > /tmp/.wcs.sig && rm -f /tmp/.wcs.b64 && %s; } || { stty echo 2>/dev/null; rm -f /tmp/.wcs.b64 /tmp/wez-clip-send.sh.tmp; echo '[wcs] inject failed'; }\n",
+        "{ (stty -echo 2>/dev/null; trap 'stty echo 2>/dev/null' EXIT INT TERM; printf '[wcs] receiving...\\n'; sed -n '/^__WCS_EOF__$/q;p' > /tmp/.wcs.b64) && (base64 -d < /tmp/.wcs.b64 2>/dev/null || base64 -D < /tmp/.wcs.b64) | gzip -dc > /tmp/wez-clip-send.sh.tmp && mv -f /tmp/wez-clip-send.sh.tmp /tmp/wez-clip-send.sh && chmod +x /tmp/wez-clip-send.sh && printf '%%s\\n' '%s' > /tmp/.wcs.sig && rm -f /tmp/.wcs.b64 && %s && { [ -f /tmp/.in_tmux_$$ ] && . /tmp/.in_tmux_$$ && rm -f /tmp/.in_tmux_$$ || true; }; } || { stty echo 2>/dev/null; rm -f /tmp/.wcs.b64 /tmp/wez-clip-send.sh.tmp; echo '[wcs] inject failed'; }\n",
         sig,
         tail_cmd
     )
