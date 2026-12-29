@@ -6,7 +6,7 @@ set -Eeuo pipefail
 # are never treated as proof that a disk is attached.
 
 PROGRAM="${0##*/}"
-WSL_DISTRO="${WSL_VHDX_DISTRO:-pve}"
+WSL_DISTRO="${WSL_VHDX_DISTRO:-${WSL_DISTRO_NAME:-pve}}"
 MOUNT_LIST="${WSL_VHDX_MOUNT_LIST:-/etc/wsl-vhd-mounts.list}"
 IDENTITY_LIB="${WSL_VHDX_IDENTITY_LIB:-/usr/local/lib/wsl-vhdx-identity.sh}"
 PS_EXE="${WSL_VHDX_POWERSHELL_EXE:-/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe}"

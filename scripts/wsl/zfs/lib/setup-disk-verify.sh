@@ -22,6 +22,7 @@ snapshot_live_disk_identities() {
 
         IFS='|' read -r sha wwid byid <<<"$identity"
 
+        [[ "$device" == /dev/loop* ]] && continue
         if [[ -z "$sha" && -z "$wwid" ]]; then
             echo "[ERROR] 既有磁碟缺少 Page83 與 WWID：$device" >&2
             return 1

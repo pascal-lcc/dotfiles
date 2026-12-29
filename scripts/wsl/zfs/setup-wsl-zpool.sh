@@ -14,7 +14,15 @@ PROGRAM="${0##*/}"
 DEFAULT_POOL="tank"
 BASE_NAME="wsl-pve"
 PS_EXE="/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe"
-WSL_DISTRO="pve"
+if (( EUID != 0 )); then
+    exec sudo WSL_DISTRO_NAME="${WSL_DISTRO_NAME:-}" WSL_VHDX_DISTRO="${WSL_VHDX_DISTRO:-}" bash "$0" "$@"
+fi
+
+WSL_DISTRO="${WSL_VHDX_DISTRO:-${WSL_DISTRO_NAME:-}}"
+if [[ -z "$WSL_DISTRO" ]]; then
+    echo "[ERROR] 無法取得 WSL_DISTRO_NAME，請改用 sudo -E 或指定 WSL_VHDX_DISTRO=<distro> 執行。" >&2
+    exit 1
+fi
 WSL_CONF_PATH="/etc/wsl.conf"
 VHDX_MOUNT_LIST="/etc/wsl-vhd-mounts.list"
 VHDX_MOUNT_HELPER="/usr/local/sbin/pve-wsl-mount-vhd.sh"
