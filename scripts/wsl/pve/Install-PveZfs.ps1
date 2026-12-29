@@ -35,30 +35,33 @@ try {
 
     Write-Host "[*] 正在從 GitHub 下載最新安裝腳本..." -ForegroundColor Yellow
     # 2. 下載相依檔案 (加上 ?v= 參數強制避開 GitHub 快取)
-    $Files = @("setup-pve-wsl.ps1", "init-pve.sh", "Update-PveZfsWslKernel.ps1")
-try {
-    $aptProxyUrl = "https://raw.githubusercontent.com/pascal-lcc/dotfiles/main/scripts/debian/apt_proxy.sh?v=$cacheBuster"
-    $aptProxyDst = Join-Path $TempDir "apt_proxy.sh"
-    Invoke-WebRequest -Uri $aptProxyUrl -OutFile $aptProxyDst -UseBasicParsing
-} catch {
-    Write-Warning "下載 apt_proxy.sh 失敗，將沿用 init-pve.sh 內建 fallback: $_"
-}
+    $Files = @("setup-pve-wsl.ps1", "init-pve.sh", "Update-PveZfsWslKernel.ps1", "apt_proxy.sh")
     $RemotePaths = @{
         "setup-pve-wsl.ps1"          = "pve/setup-pve-wsl.ps1"
         "init-pve.sh"                = "pve/init-pve.sh"
         "Update-PveZfsWslKernel.ps1" = "kernel/Update-PveZfsWslKernel.ps1"
+        "apt_proxy.sh"               = "../../debian/apt_proxy.sh"
     }
 
     foreach ($file in $Files) {
-        $fileUrl = "$BaseUrl/$($RemotePaths[$file])`?v=$cacheBuster"
+        $fileUrl = if ($file -eq "apt_proxy.sh") {
+                "https://raw.githubusercontent.com/pascal-lcc/dotfiles/main/scripts/debian/apt_proxy.sh?v=$cacheBuster"
+            } else {
+                "$BaseUrl/$($RemotePaths[$file])?v=$cacheBuster"
+            }
         $destPath = Join-Path $TempDir $file
         Write-Host "    - 下載: $file ..." -NoNewline
         try {
             Invoke-WebRequest -Uri $fileUrl -OutFile $destPath -UseBasicParsing
             Write-Host " [成功]" -ForegroundColor Green
         } catch {
-            Write-Host " [失敗]" -ForegroundColor Red
-            throw "無法從遠端下載 $file，請檢查網路連線或 GitHub 路徑是否正確。錯誤: $_"
+            if ($file -eq "apt_proxy.sh") {
+                Write-Host " [略過]" -ForegroundColor Yellow
+                Write-Warning "下載 apt_proxy.sh 失敗，將沿用 init-pve.sh 內建 fallback: $_"
+            } else {
+                Write-Host " [失敗]" -ForegroundColor Red
+                throw "無法從遠端下載 $file，請檢查網路連線或 GitHub 路徑是否正確。錯誤: $_"
+            }
         }
     }
 
@@ -80,14 +83,7 @@ try {
     if (Test-Path $TempDir) {
         Write-Host ""
         Write-Host "[*] 正在清理暫存檔案..." -ForegroundColor Yellow
-        $Files = @("setup-pve-wsl.ps1", "init-pve.sh", "Update-PveZfsWslKernel.ps1")
-try {
-    $aptProxyUrl = "https://raw.githubusercontent.com/pascal-lcc/dotfiles/main/scripts/debian/apt_proxy.sh?v=$cacheBuster"
-    $aptProxyDst = Join-Path $TempDir "apt_proxy.sh"
-    Invoke-WebRequest -Uri $aptProxyUrl -OutFile $aptProxyDst -UseBasicParsing
-} catch {
-    Write-Warning "下載 apt_proxy.sh 失敗，將沿用 init-pve.sh 內建 fallback: $_"
-}
+        $Files = @("setup-pve-wsl.ps1", "init-pve.sh", "Update-PveZfsWslKernel.ps1", "apt_proxy.sh")
         foreach ($file in $Files) {
             $filePath = Join-Path $TempDir $file
             if (Test-Path $filePath) {
