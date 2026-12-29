@@ -1,4 +1,4 @@
-﻿param(
+param(
     [string]$Hostname = "",
     [ValidateSet("", "Mirrored", "NAT", "VirtioProxy")]
     [string]$NetworkingMode = "",
@@ -62,6 +62,18 @@ $targetDrive = Resolve-TargetDrive -RequestedDrive $InstallDrive -Label "PVE WSL
 $targetDir   = "$targetDrive\Wsl\disk"
 $pveInstDir  = "$targetDir\pve"
 $tarPath     = "$targetDir\pve_temp.tar"
+# --- 同步 apt_proxy.sh 進 WSL（若存在） ---
+$aptProxyCandidates = @(
+    (Join-Path $PSScriptRoot "apt_proxy.sh"),
+    (Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) "debian\apt_proxy.sh")
+)
+$aptProxyLocal = $aptProxyCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if ($aptProxyLocal) {
+    $aptProxyBytes = [System.IO.File]::ReadAllBytes($aptProxyLocal)
+    $aptProxyText  = ([System.Text.Encoding]::UTF8.GetString($aptProxyBytes) -replace "`r`n", "`n")
+    $aptProxyB64   = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($aptProxyText))
+    wsl.exe -d $DistroName -u root -- bash -lc "echo '$aptProxyB64' | base64 -d > /root/apt_proxy.sh && chmod +x /root/apt_proxy.sh"
+}
 $shFullPath  = Join-Path $scriptDir "init-pve.sh"
 $updateScriptFullPath = Join-Path $scriptDir "Update-PveZfsWslKernel.ps1"
 if ($scriptDir -and -not (Test-Path -LiteralPath $updateScriptFullPath)) {

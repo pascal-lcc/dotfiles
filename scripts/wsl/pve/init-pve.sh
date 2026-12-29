@@ -34,16 +34,33 @@ echo "[+] 最終使用的 PVE 套件庫代號: $DEBIAN_CODENAME"
 
 function setup_apt_proxy() {
     if [ -n "${APT_PROXY:-}" ]; then
-        echo "[*] 設定 APT 快取代理: $APT_PROXY"
-        cat > /etc/apt/apt.conf.d/02proxy <<EOF
+        local script_dir helper=""
+        script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+        for candidate in \
+            "/root/apt_proxy.sh" \
+            "$script_dir/apt_proxy.sh" \
+            "$script_dir/../../debian/apt_proxy.sh"
+        do
+            if [ -f "$candidate" ]; then
+                helper="$candidate"
+                break
+            fi
+        done
+
+        if [ -n "$helper" ]; then
+            echo "[*] 透過 apt_proxy.sh 套用快取代理: $APT_PROXY ($helper)"
+            APT_PROXY="$APT_PROXY" bash "$helper" on "$APT_PROXY"
+        else
+            echo "[*] 設定 APT 快取代理: $APT_PROXY"
+            cat > /etc/apt/apt.conf.d/02proxy <<EOF
 Acquire::http::Proxy "${APT_PROXY}";
 Acquire::https::Proxy "DIRECT";
 EOF
-        # 讓 Debian 官方源改走 HTTP 以便被 apt-cacher-ng 快取（仍保有 GPG 簽章驗證）
-        for src in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
-            [ -f "$src" ] || continue
-            sed -i 's|https://deb\.debian\.org|http://deb.debian.org|g; s|https://security\.debian\.org|http://security.debian.org|g' "$src"
-        done
+            for src in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+                [ -f "$src" ] || continue
+                sed -i 's|https://deb\.debian\.org|http://deb.debian.org|g; s|https://security\.debian\.org|http://security.debian.org|g' "$src"
+            done
+        fi
     fi
 }
 
