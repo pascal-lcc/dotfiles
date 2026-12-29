@@ -122,6 +122,27 @@ If you need to enable concurrent multi-session Remote Desktop on Windows using R
 $scriptPath = "$env:TEMP\setup-rdpwrap.ps1"; Invoke-RestMethod -Uri "https://raw.githubusercontent.com/pascal-lcc/dotfiles/main/scripts/setup-rdpwrap.ps1" -OutFile $scriptPath; powershell -ExecutionPolicy Bypass -File $scriptPath; Remove-Item $scriptPath -Force
 ```
 
+### 7. 🌐 Change APT Proxy (Debian / WSL2)
+Switch `/etc/apt/apt.conf.d/02proxy` and normalize `deb.debian.org` / `security.debian.org` URLs when using a local `apt-cacher-ng` proxy (auto-completes missing `http://` and default port `3142`).
+
+**Remote (no local clone required):**
+```bash
+ts=$(date +%s)
+curl -fsSL -H 'Cache-Control: no-cache' "https://raw.githubusercontent.com/pascal-lcc/dotfiles/refs/heads/main/scripts/debian/apt_proxy.sh?v=${ts}" | bash -s -- status
+curl -fsSL -H 'Cache-Control: no-cache' "https://raw.githubusercontent.com/pascal-lcc/dotfiles/refs/heads/main/scripts/debian/apt_proxy.sh?v=${ts}" | bash -s -- on 10.20.24.171
+curl -fsSL -H 'Cache-Control: no-cache' "https://raw.githubusercontent.com/pascal-lcc/dotfiles/refs/heads/main/scripts/debian/apt_proxy.sh?v=${ts}" | bash -s -- off
+```
+
+**Local execution (if repo is already cloned):**
+```bash
+~/.dotfiles/scripts/debian/apt_proxy.sh status
+~/.dotfiles/scripts/debian/apt_proxy.sh on 10.20.24.171
+~/.dotfiles/scripts/debian/apt_proxy.sh on 10.20.24.171:3142
+~/.dotfiles/scripts/debian/apt_proxy.sh off
+```
+
+> Bypassing cache by `RequestUri` (proxy side): Configure non-cached URLs/rules on the `apt-cacher-ng` server (`/etc/apt-cacher-ng/acng.conf`, e.g. passthrough/skip rules) and verify syntax before reloading.
+
 ## 📜 License (MIT + NO Claude)
 
 Licensed under the **MIT License** with an additional **NO Claude** restriction:
@@ -133,3 +154,6 @@ Licensed under the **MIT License** with an additional **NO Claude** restriction:
 ## ⚠️ Disclaimer
 
 This repository and its scripts are provided **"AS IS"**, without warranty of any kind. Deployment and kernel/ZFS scripts modify Windows WSL2 configuration (`.wslconfig`), virtual disks, and Linux network settings—please back up important data before running and use at your own risk.
+
+
+

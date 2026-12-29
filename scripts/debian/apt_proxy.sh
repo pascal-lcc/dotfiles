@@ -4,6 +4,45 @@ set -euo pipefail
 PROXY_FILE="/etc/apt/apt.conf.d/02proxy"
 DEFAULT_PROXY="${APT_PROXY:-http://10.20.24.171:3142}"
 
+normalize_proxy_url() {
+  local raw="$1"
+  local scheme="" rest="" host="" port=""
+
+  raw="${raw%/}"
+  case "$raw" in
+    http://*|https://*)
+      scheme="${raw%%://*}://"
+      rest="${raw#*://}"
+      ;;
+    *)
+      scheme="http://"
+      rest="$raw"
+      ;;
+  esac
+
+  case "$rest" in
+    \[*\]:*)
+      host="${rest%%]:*}]"
+      port="${rest##*:}"
+      ;;
+    \[*\])
+      host="$rest"
+      port="3142"
+      ;;
+    *:*)
+      host="${rest%%:*}"
+      port="${rest##*:}"
+      ;;
+    *)
+      host="$rest"
+      port="3142"
+      ;;
+  esac
+
+  [ -z "$port" ] && port="3142"
+  printf '%s%s:%s\n' "$scheme" "$host" "$port"
+}
+
 collect_sources() {
   local f
   for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
@@ -33,7 +72,10 @@ cmd_status() {
 }
 
 cmd_on() {
-  local url="${1:-$DEFAULT_PROXY}"
+  local raw="${1:-$DEFAULT_PROXY}"
+  local url
+  url="$(normalize_proxy_url "$raw")"
+
   need_sudo tee "$PROXY_FILE" >/dev/null <<PROXYEOF
 Acquire::http::Proxy "${url}";
 Acquire::https::Proxy "DIRECT";
@@ -59,7 +101,7 @@ case "${1:-status}" in
   off)    cmd_off ;;
   status) cmd_status ;;
   *)
-    echo "Usage: $0 {on [url]|off|status}" >&2
+    echo "Usage: $0 {on [ip|host[:port]|url]|off|status}" >&2
     exit 2
     ;;
 esac
