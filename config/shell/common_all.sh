@@ -599,3 +599,12 @@ case ":$PATH:" in
     *":$HOME/.local/bin:"*) ;;
     *) [ -d "$HOME/.local/bin" ] && export PATH="$HOME/.local/bin:$PATH" ;;
 esac
+
+# Ensure /usr/local/bin and ~/.local/bin are in PATH (shared by bash and zsh)
+for _p in "/usr/local/bin" "$HOME/.local/bin"; do
+    case ":$PATH:" in
+        *":$_p:"*) ;;
+        *) [ -d "$_p" ] && export PATH="$_p:$PATH" ;;
+    esac
+done
+unset _p
