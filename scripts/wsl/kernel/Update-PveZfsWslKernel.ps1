@@ -760,19 +760,27 @@ try {
     exit 1
 }
 
-# 10. 詢問是否立即執行 wsl --shutdown 載入新核心
+# 10. 詢問或自動執行 wsl --shutdown 載入新核心
 if ($NeedWslRestart) {
     $runningList = @((Get-WslDistros | Where-Object { $_.State -eq "Running" }) | ForEach-Object { $_.Name })
+    $otherRunning = @($runningList | Where-Object { $_ -ne $DistroName })
+
     Write-Host ""
     Write-Host "[!] 核心或模組已更新，需要執行 wsl --shutdown 才會載入新核心 ($latestTag / $pkgVer)。" -ForegroundColor Yellow
-    if ($runningList.Count -gt 0) {
-        Write-Host "[!] 目前正在執行中的 WSL 發行版（將會被關閉）：$($runningList -join ', ')" -ForegroundColor Yellow
-    }
 
     $doShutdown = $false
-    if ($AutoShutdown) {
+    if ($AutoShutdown -or $otherRunning.Count -eq 0) {
+        if ($otherRunning.Count -eq 0) {
+            if ($runningList.Count -gt 0) {
+                Write-Host "[*] 僅有本次安裝目標 [$($runningList -join ', ')] 在背景執行，等待 2 秒後自動執行 wsl --shutdown..." -ForegroundColor Cyan
+            } else {
+                Write-Host "[*] 目前無執行中的 WSL 發行版，等待 2 秒後自動執行 wsl --shutdown 以載入新核心..." -ForegroundColor Cyan
+            }
+            Start-Sleep -Seconds 2
+        }
         $doShutdown = $true
     } else {
+        Write-Host "[!] 偵測到其他執行中的 WSL 發行版（將會被關閉）：$($otherRunning -join ', ')" -ForegroundColor Yellow
         $ans = Read-Host "是否現在執行 wsl --shutdown？ [y/N]"
         if ($ans -match '^(y|yes)$') {
             $doShutdown = $true

@@ -33,8 +33,15 @@ iex (irm "https://raw.githubusercontent.com/pascal-lcc/dotfiles/main/scripts/wsl
 **Unattended (pre-configured defaults):**
 ```powershell
 $s = "$env:TEMP\Install-PveZfs.ps1"
-Invoke-RestMethod -Uri "https://raw.githubusercontent.com/pascal-lcc/dotfiles/main/scripts/wsl/pve/Install-PveZfs.ps1" -OutFile $s
-try { & $s -NetworkingMode Mirrored -Vlan10Cidr "10.10.10.1/24" -Vlan20Cidr "10.10.20.1/24" -Unattended } finally { Remove-Item $s -Force -ErrorAction SilentlyContinue }
+Invoke-RestMethod -Uri "[https://raw.githubusercontent.com/pascal-lcc/dotfiles/main/scripts/wsl/pve/Install-PveZfs.ps1](https://raw.githubusercontent.com/pascal-lcc/dotfiles/main/scripts/wsl/pve/Install-PveZfs.ps1)" -OutFile $s
+try { & $s -InstallDrive "D" -Hostname "pve" -NetworkingMode Mirrored -Vlan10Cidr "10.10.10.1/24" -Vlan20Cidr "10.10.20.1/24" -Unattended } finally { Remove-Item $s -Force -ErrorAction SilentlyContinue }
+```
+
+**Local execution (if repo is already cloned):**
+```PowerShell
+.\scripts\wsl\pve\setup-pve-wsl.ps1
+.\scripts\wsl\pve\setup-pve-wsl.ps1 -InstallDrive "D" -Hostname "pve01"
+.\scripts\wsl\pve\setup-pve-wsl.ps1 -InstallDrive "D" -NetworkingMode Mirrored -Vlan10Cidr "10.10.10.1/24" -Vlan20Cidr "10.10.20.1/24" -Unattended
 ```
 
 ### 3. 🚀 Windows 11 Dotfiles Quick Setup (No Git Required)

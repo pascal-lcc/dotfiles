@@ -32,6 +32,21 @@ fi
 
 echo "[+] 最終使用的 PVE 套件庫代號: $DEBIAN_CODENAME"
 
+function setup_apt_proxy() {
+    if [ -n "${APT_PROXY:-}" ]; then
+        echo "[*] 設定 APT 快取代理: $APT_PROXY"
+        cat > /etc/apt/apt.conf.d/02proxy <<EOF
+Acquire::http::Proxy "${APT_PROXY}";
+Acquire::https::Proxy "DIRECT";
+EOF
+        # 讓 Debian 官方源改走 HTTP 以便被 apt-cacher-ng 快取（仍保有 GPG 簽章驗證）
+        for src in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+            [ -f "$src" ] || continue
+            sed -i 's|https://deb\.debian\.org|http://deb.debian.org|g; s|https://security\.debian\.org|http://security.debian.org|g' "$src"
+        done
+    fi
+}
+
 function setup_hostname() {
     echo "[*] 設定主機名稱: $PVE_HOSTNAME"
     hostnamectl set-hostname "$PVE_HOSTNAME"
@@ -41,6 +56,7 @@ function setup_hostname() {
 function install_base_packages() {
     echo "[*] 更新軟體源並安裝基本套件..."
     export DEBIAN_FRONTEND=noninteractive
+setup_apt_proxy
     apt-get update
     apt-get upgrade -y
     apt-get install -y git wget ifupdown2 bridge-utils nftables

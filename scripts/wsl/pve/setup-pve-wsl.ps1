@@ -1,10 +1,11 @@
-param(
+﻿param(
     [string]$Hostname = "",
     [ValidateSet("", "Mirrored", "NAT", "VirtioProxy")]
     [string]$NetworkingMode = "",
     [string]$Vlan10Cidr = "",
     [string]$Vlan20Cidr = "",
     [string]$InstallDrive = "",
+    [string]$AptProxy = "",
     [switch]$Unattended
 )
 
@@ -307,6 +308,23 @@ Write-Host "[+] 已鎖定本次安裝參數（後續不中斷）：" -Foreground
 Write-Host "    - WSL2 networkingMode : $selectedNetMode" -ForegroundColor Green
 Write-Host "    - VLAN 10 (vmbr1.10)  : $selectedVlan10" -ForegroundColor Green
 Write-Host "    - VLAN 20 (vmbr1.20)  : $selectedVlan20" -ForegroundColor Green
+if (-not $AptProxy -and -not $Unattended) {
+    $inputProxy = Read-Host "是否設定 APT 快取代理？（例: http://<your-ip>:3142，直接按 Enter 略過使用官方源）"
+    if (-not [string]::IsNullOrWhiteSpace($inputProxy)) {
+        $AptProxy = $inputProxy.Trim()
+    }
+}
+if (-not [string]::IsNullOrWhiteSpace($AptProxy)) {
+    $AptProxy = $AptProxy.Trim().TrimEnd('/')
+    if ($AptProxy -notmatch '^https?://') {
+        $AptProxy = "http://$AptProxy"
+    }
+    if ($AptProxy -notmatch ':\d+$') {
+        $AptProxy = "${AptProxy}:3142"
+    }
+}
+$envAptProxyLine = if ($AptProxy) { $AptProxy } else { "(官方源 / 直連)" }
+Write-Host "- APT Proxy           : $envAptProxyLine" -ForegroundColor Gray
 Write-Host ""
 
 # 1. 檢查 pve 實例是否存在
@@ -360,7 +378,8 @@ if (Test-Path $wslConfigPath) {
         # 情況 A：原本是 true。我們要暫時改成 false 供匯入使用，最後再改回 true
         $shouldRestoreToTrue =$true
         Write-Host "[*] 偵測到 sparseVhd 目前為 true，暫時改為 false 準備匯入..." -ForegroundColor Yellow
-        $configContent =$configContent -replace 'sparseVhd\s*=\s*true', 'sparseVhd=false'
+        $configContent = $configContent -replace '(?m)^(\[wsl2\]\s*\r?\n)sparseVhd\s*=\s*(?:true|false)\s*\r?\n', '$1'
+        $configContent = $configContent -replace 'sparseVhd\s*=\s*true', 'sparseVhd=false'
         Set-Content -Path $wslConfigPath -Value $configContent -NoNewline
     }
     elseif ($configContent -match 'sparseVhd\s*=\s*false') {
@@ -373,12 +392,12 @@ if (Test-Path $wslConfigPath) {
         $shouldRestoreToTrue =$true
         Write-Host "[*] 未偵測到 sparseVhd 設定，暫時寫入 sparseVhd=false 準備匯入（流程結束後將改為 true）..." -ForegroundColor Yellow
         
-        if ($configContent -match '\[wsl2\]') {
-            $configContent =$configContent -replace '\[wsl2\]', "[wsl2]`nsparseVhd=false"
+        if ($configContent -match '(?m)^\[experimental\]\s*$') {
+            $configContent = $configContent -replace '(?m)^\[experimental\]\s*$', "[experimental]`nsparseVhd=false"
         } else {
-            $configContent += "`n[wsl2]`nsparseVhd=false`n"
+            $configContent = $configContent.TrimEnd() + "`n`n[experimental]`nsparseVhd=false`n"
         }
-        Set-Content -Path $wslConfigPath -Value$configContent -NoNewline
+        Set-Content -Path $wslConfigPath -Value $configContent -NoNewline
     }
 } else {
     # 如果連 .wslconfig 都沒有，我們也可以選擇建立它並設為 true（或者視你的需求而定）
@@ -423,7 +442,7 @@ if (Test-Path $shFullPath) {
     $wslScriptPath = "/mnt/" + $shFullPath.Substring(0,1).ToLower() + $shFullPath.Substring(2).Replace('\', '/')
     Write-Host "script [$wslScriptPath]" -ForegroundColor Yellow
 
-    wsl -d $selectedHostname -u root bash -c "tr -d '\r' < '$wslScriptPath' > /root/init-pve.sh && chmod +x /root/init-pve.sh && PVE_NONINTERACTIVE=1 PVE_HOSTNAME='$selectedHostname' PVE_VLAN10_CIDR='$selectedVlan10' PVE_VLAN20_CIDR='$selectedVlan20' /root/init-pve.sh; rm -f /root/init-pve.sh"
+    wsl -d $selectedHostname -u root bash -c "tr -d '\r' < '$wslScriptPath' > /root/init-pve.sh && chmod +x /root/init-pve.sh && APT_PROXY='$AptProxy' PVE_NONINTERACTIVE=1 PVE_HOSTNAME='$selectedHostname' PVE_VLAN10_CIDR='$selectedVlan10' PVE_VLAN20_CIDR='$selectedVlan20' /root/init-pve.sh; rm -f /root/init-pve.sh"
     # wsl -d $selectedHostname -u root bash -c "
     #     tr -d '\r' < '$wslScriptPath' > /tmp/init-pve.sh
     #     chmod +x /tmp/init-pve.sh
