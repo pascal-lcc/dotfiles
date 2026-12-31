@@ -175,10 +175,6 @@ prompt_bridge() {
         if [ "$ans" -ge 1 ] && [ "$ans" -le "${#BRIDGES[@]}" ]; then
           chosen="${BRIDGES[$((ans - 1))]}"
           break
-        elif [ "$ans" -eq "$refresh_idx" ]; then
-        rm -f "$TMPL_CACHE_FILE"
-        collect_templates 1
-        continue
       elif [ "$ans" -eq "$custom_idx" ]; then
           read -r -p "輸入自訂 Bridge 名稱 [${def}]: " chosen
           chosen="${chosen:-$def}"
@@ -371,7 +367,7 @@ load_avail_templates_cached() {
       fi
     fi
 
-    echo "[*] 正在抓取線上 Ubuntu/Debian 範本清單..." >&2
+    echo "[*] 正在抓取線上範本清單 (filter: ${TMPL_FILTER_REGEX:-ubuntu/debian/alpine/rocky/almalinux/turnkey})..." >&2
     if command -v timeout >/dev/null 2>&1; then
       out="$(timeout 30 pveam available --section system 2>/dev/null || true)"
     else
@@ -380,7 +376,7 @@ load_avail_templates_cached() {
 
     if [ -n "$out" ]; then
       printf '%s
-' "$out" | awk '$2 ~ /^(ubuntu|debian)-/ {print "線上|" $2}' | sort -u > "$tmp_file"
+' "$out" | awk -v re="${TMPL_FILTER_REGEX:-^(ubuntu|debian|alpine|rocky|almalinux|turnkey)-}" '(re == "all" || re == "." || $2 ~ re) {print "線上|" $2}' | sort -u > "$tmp_file"
       if [ -s "$tmp_file" ]; then
         mv -f "$tmp_file" "$TMPL_CACHE_FILE"
       else
@@ -753,47 +749,3 @@ if [ "$START_AFTER" = "1" ]; then
   echo "[*] 啟動 CT ${CTID} ..."
   pct start "$CTID"
 fi
-
-detect_gateway_for_ip() {
-  local ip_cidr="${1:-}" vlan_id="${2:-}" bridge="${3:-}"
-  local ip_only prefix_base iface gw
-
-  case "$ip_cidr" in
-    ""|dhcp|DHCP)
-      return 0
-      ;;
-  esac
-
-  iface="$bridge"
-  if [ -n "$bridge" ] && [ -n "$vlan_id" ] && [ "$vlan_id" != "none" ]; then
-    if ip link show "${bridge}.${vlan_id}" >/dev/null 2>&1; then
-      iface="${bridge}.${vlan_id}"
-    fi
-  fi
-
-  if [ -n "$iface" ]; then
-    gw="$(ip -4 route show dev "$iface" 2>/dev/null | awk '/default/ {print $3; exit}')"
-    if [ -n "$gw" ]; then
-      printf '%s
-' "$gw"
-      return 0
-    fi
-  fi
-
-  ip_only="${ip_cidr%%/*}"
-  prefix_base="${ip_only%.*}"
-
-  if [ -n "$prefix_base" ] && [ "$prefix_base" != "$ip_only" ]; then
-    printf '%s.1
-' "$prefix_base"
-    return 0
-  fi
-
-  case "$vlan_id" in
-    10) printf '10.10.10.1
-' ;;
-    20) printf '10.10.20.1
-' ;;
-    *)  return 0 ;;
-  esac
-}
