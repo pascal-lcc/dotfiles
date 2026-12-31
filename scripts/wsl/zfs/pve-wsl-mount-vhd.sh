@@ -34,12 +34,22 @@ source "$IDENTITY_LIB"
 
 [[ -r "$MOUNT_LIST" ]] || { log "Mount list 不存在，沒有 VHDX 需要 attach：$MOUNT_LIST"; exit 0; }
 
+run_win32() {
+    local exe="$1"
+    shift
+    [[ -x "$exe" ]] || return 127
+    (
+        cd /mnt/c || exit 1
+        "$exe" "$@"
+    )
+}
+
 run_wsl_mount() {
     local win_path="$1" ps_path
     [[ -x "$PS_EXE" ]] || { error "找不到或無法執行 PowerShell：$PS_EXE"; return 1; }
     # A PowerShell single-quoted literal; embedded apostrophes are doubled.
     ps_path="${win_path//\'/\'\'}"
-    local -a invoke=("$PS_EXE" -NoLogo -NoProfile -NonInteractive -Command
+    local -a invoke=(run_win32 "$PS_EXE" -NoLogo -NoProfile -NonInteractive -Command
         "\$ErrorActionPreference = 'Stop'; wsl.exe -d '$WSL_DISTRO' --mount --vhd '$ps_path' --bare")
     if [[ "${WSL_VHDX_TEST_MODE:-0}" == 1 ]]; then
         "${invoke[@]}" </dev/null

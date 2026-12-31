@@ -18,10 +18,75 @@ if (( EUID != 0 )); then
     exec sudo WSL_DISTRO_NAME="${WSL_DISTRO_NAME:-}" WSL_VHDX_DISTRO="${WSL_VHDX_DISTRO:-}" bash "$0" "$@"
 fi
 
+run_win32() {
+    local exe="$1"
+    shift
+    [[ -x "$exe" ]] || return 127
+    (
+        cd /mnt/c || exit 1
+        "$exe" "$@"
+    )
+}
+
+run_ps() {
+    local ps_exe="${PS_EXE:-/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe}"
+    run_win32 "$ps_exe" -NoLogo -NoProfile -NonInteractive "$@"
+}
+
+run_ps_text() {
+    run_ps -Command "$1" 2>/dev/null | python3 -c '
+import sys
+b = sys.stdin.buffer.read()
+s = b.decode("utf-16-le", errors="ignore") if b"\x00" in b else b.decode("utf-8", errors="ignore")
+sys.stdout.write(s.replace("\r", "").replace("\x00", ""))
+'
+}
+
+detect_current_wsl_distro() {
+    local probe_file="/tmp/.wsl-distro-probe-$$-${RANDOM}"
+    : >"$probe_file" || return 1
+    trap 'rm -f "$probe_file"' RETURN
+
+    local wsl_exe="/mnt/c/Windows/System32/wsl.exe"
+    [[ -x "$wsl_exe" ]] || wsl_exe="$(command -v wsl.exe 2>/dev/null || true)"
+    [[ -n "$wsl_exe" ]] || return 1
+
+    local running_raw d
+    running_raw="$(run_ps_text '$ErrorActionPreference="SilentlyContinue"; & C:\Windows\System32\wsl.exe -l -q --running' || true)"
+
+    while IFS= read -r d; do
+        d="${d#"${d%%[![:space:]]*}"}"
+        d="${d%"${d##*[![:space:]]}"}"
+        [[ -n "$d" ]] || continue
+        if run_win32 "$wsl_exe" -d "$d" -- test -e "$probe_file" >/dev/null 2>&1; then
+            printf '%s\n' "$d"
+            return 0
+        fi
+    done <<< "$running_raw"
+    return 1
+}
+
+HELP_MODE=0
+for arg in "$@"; do
+    case "$arg" in
+        -h|--help) HELP_MODE=1; break ;;
+    esac
+done
+
 WSL_DISTRO="${WSL_VHDX_DISTRO:-${WSL_DISTRO_NAME:-}}"
+if [[ -z "$WSL_DISTRO" ]] && (( HELP_MODE == 0 )); then
+    WSL_DISTRO="$(detect_current_wsl_distro || true)"
+fi
 if [[ -z "$WSL_DISTRO" ]]; then
-    echo "[ERROR] 無法取得 WSL_DISTRO_NAME，請改用 sudo -E 或指定 WSL_VHDX_DISTRO=<distro> 執行。" >&2
-    exit 1
+    if (( HELP_MODE == 1 )); then
+        WSL_DISTRO="<distro>"
+    elif [[ ! -x "${PS_EXE:-}" && ! -x /mnt/c/Windows/System32/wsl.exe ]] && ! command -v wsl.exe >/dev/null 2>&1; then
+        echo "[ERROR] 偵測到非 WSL 環境且未設定 WSL_VHDX_DISTRO/WSL_DISTRO_NAME；若要看說明請用 --help。" >&2
+        exit 1
+    else
+        echo "[ERROR] 無法取得 WSL_DISTRO_NAME，請改用 sudo -E 或指定 WSL_VHDX_DISTRO=<distro> 執行。" >&2
+        exit 1
+    fi
 fi
 WSL_CONF_PATH="/etc/wsl.conf"
 VHDX_MOUNT_LIST="/etc/wsl-vhd-mounts.list"
@@ -98,11 +163,33 @@ PS
     _SETUP_CLEANUP_DONE=1
 }
 
-die() {
-    echo >&2
-    echo "[!] ERROR: $*" >&2
-    cleanup_created_vhdx_on_failure
-    exit 1
+ensure_qemu_img() {
+    if command -v qemu-img >/dev/null 2>&1; then
+        return 0
+    fi
+
+    if command -v apt-get >/dev/null 2>&1; then
+        echo "[*] 偵測到缺少 qemu-img，嘗試安裝 qemu-utils..." >&2
+        DEBIAN_FRONTEND=noninteractive apt-get update -qq && \
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq qemu-utils
+        return $?
+    fi
+
+    if command -v pacman >/dev/null 2>&1; then
+        echo "[WARN] 找不到 qemu-img；請手動安裝 qemu-img（例如：pacman -S qemu-img）。" >&2
+        return 1
+    fi
+    if command -v dnf >/dev/null 2>&1; then
+        echo "[WARN] 找不到 qemu-img；請手動安裝 qemu-img（例如：dnf install qemu-img）。" >&2
+        return 1
+    fi
+    if command -v apk >/dev/null 2>&1; then
+        echo "[WARN] 找不到 qemu-img；請手動安裝 qemu-img（例如：apk add qemu-img）。" >&2
+        return 1
+    fi
+
+    echo "[WARN] 找不到 qemu-img 且無支援的套件管理器，請手動安裝。" >&2
+    return 1
 }
 
 die() {
@@ -111,6 +198,7 @@ die() {
     cleanup_created_vhdx_on_failure
     exit 1
 }
+
 
 show_help() {
     cat <<EOF
@@ -228,7 +316,7 @@ source "$SETUP_SCRIPT_DIR/lib/setup-result-boot.sh"
 
 section "PVE VHDX & ZFS Pool 建立工具"
 
-for cmd in zpool zfs qemu-img lsblk comm awk grep sort readlink python3; do
+for cmd in zpool zfs lsblk comm awk grep sort readlink python3; do
     command -v "$cmd" >/dev/null 2>&1 || die "找不到必要工具：$cmd"
 done
 [[ -d /mnt/c ]] || die "/mnt/c 不存在，Windows C: 磁碟尚未掛載？"
@@ -427,7 +515,7 @@ $ordered = @(@('D','C') | Where-Object { $_ -in $letters }) + @($letters | Where
 $ordered | Select-Object -Unique
 PS
 )"
-mapfile -t AVAILABLE_DRIVES < <(run_powershell "$DRIVE_PS" | tr -d '\r') || die "無法偵測 Windows 可寫入的磁碟區"
+mapfile -t AVAILABLE_DRIVES < <(run_powershell "$DRIVE_PS" | tr -d '\r\000') || die "無法偵測 Windows 可寫入的磁碟區"
 ((${#AVAILABLE_DRIVES[@]} > 0)) || die "找不到可用且可寫入的 Windows 磁碟區。"
 printf '[+] 可用 Windows 磁碟區（預設順序）：%s\n' "${AVAILABLE_DRIVES[*]}"
 # Use indexed arrays instead of associative arrays under Bash set -u.
@@ -489,7 +577,7 @@ for ((disk_index=1; disk_index<=DISK_COUNT; disk_index++)); do
             VHD_NAME="${BASE_NAME}-${COUNTER}.vhdx"
         fi
         CANDIDATE_WIN_PATH="${WIN_DISK_DIR}\\${VHD_NAME}"
-        PATH_STATE="$(run_powershell "if (Test-Path -LiteralPath '${CANDIDATE_WIN_PATH}') { 'EXISTS' } else { 'MISSING' }" | tr -d '\r')" || die "無法確認 VHDX 是否已存在：${CANDIDATE_WIN_PATH}"
+        PATH_STATE="$(run_powershell "if (Test-Path -LiteralPath '${CANDIDATE_WIN_PATH}') { 'EXISTS' } else { 'MISSING' }" | tr -d '\r\000')" || die "無法確認 VHDX 是否已存在：${CANDIDATE_WIN_PATH}"
         if [[ "$PATH_STATE" == "MISSING" ]]; then break; fi
         [[ "$PATH_STATE" == "EXISTS" ]] || die "PowerShell 回傳非預期的檔案檢查結果：${PATH_STATE}"
         COUNTER=$((COUNTER + 1))
@@ -506,10 +594,11 @@ for ((disk_index=1; disk_index<=DISK_COUNT; disk_index++)); do
     FINAL_WSL_PATH="/mnt/${DRIVE_LETTER}/${SUB_PATH}/${VHD_NAME}"
     TMP_WSL_PATH="/mnt/${DRIVE_LETTER}/${SUB_PATH}/${TMP_NAME}"
 
-    TMP_PATH_STATE="$(run_powershell "if (Test-Path -LiteralPath '${TMP_WIN_PATH}') { 'EXISTS' } else { 'MISSING' }" | tr -d '\r')" || die "無法確認暫存 VHDX 是否已存在：${TMP_WIN_PATH}"
+    TMP_PATH_STATE="$(run_powershell "if (Test-Path -LiteralPath '${TMP_WIN_PATH}') { 'EXISTS' } else { 'MISSING' }" | tr -d '\r\000')" || die "無法確認暫存 VHDX 是否已存在：${TMP_WIN_PATH}"
     [[ "$TMP_PATH_STATE" == "MISSING" ]] || die "暫存 VHDX 已存在或檢查結果異常（${TMP_PATH_STATE}），拒絕覆寫。"
 
     echo "[*] 建立暫存 VHDX：${TMP_WSL_PATH} (${DISK_SIZE})"
+    ensure_qemu_img || die "缺少 qemu-img 且無法自動安裝 qemu-utils"
     qemu-img create -f vhdx "$TMP_WSL_PATH" "$DISK_SIZE" || die "qemu-img 建立失敗；目前已建立的 VHDX：${FINAL_WIN_PATHS[*]:-無}"
     [[ -s "$TMP_WSL_PATH" ]] || die "qemu-img 沒有產生有效的暫存 VHDX：$TMP_WSL_PATH"
 

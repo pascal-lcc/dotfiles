@@ -1,4 +1,16 @@
 #!/usr/bin/env bash
+
+run_win32() {
+    local exe="$1"
+    shift
+    [[ -x "$exe" ]] || return 127
+    (
+        cd /mnt/c || exit 1
+        "$exe" "$@"
+    )
+}
+export -f run_win32
+
 #
 # destroy-wsl-zpool-v6.sh — V6.8.0 Page83-first + setup identity-map verification
 #

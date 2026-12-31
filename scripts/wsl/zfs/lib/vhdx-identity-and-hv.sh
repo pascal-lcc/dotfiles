@@ -1,3 +1,16 @@
+
+if ! declare -F run_win32 >/dev/null 2>&1; then
+    run_win32() {
+        local exe="$1"
+        shift
+        [[ -x "$exe" ]] || return 127
+        (
+            cd /mnt/c || exit 1
+            "$exe" "$@"
+        )
+    }
+fi
+
 WSL_BACKUP_LOG="${WSL_BACKUP_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/wsl-vhdx-backups.log}"
 finalize_or_keep_backup() {
     local backup_file="${1-}" target_file="${2-}" keep_on_success="${3:-0}"
@@ -225,7 +238,7 @@ PS
     # Encode PowerShell source as UTF-16LE Base64.
     encoded=$(printf '%s' "$ps_script" | ps_encode)
 
-    output=$("$PS_EXE" -NoProfile -ExecutionPolicy Bypass -EncodedCommand "$encoded" 2>&1)
+    output=$(run_win32 "$PS_EXE" -NoProfile -ExecutionPolicy Bypass -EncodedCommand "$encoded" 2>&1)
     rc=$?
 
     printf '%s\n' "$output"
@@ -372,7 +385,7 @@ foreach ($item in $attached) {
 PS
     )
 
-    output=$("$PS_EXE" -NoProfile -ExecutionPolicy Bypass -EncodedCommand "$encoded" 2>&1) || rc=$?
+    output=$(run_win32 "$PS_EXE" -NoProfile -ExecutionPolicy Bypass -EncodedCommand "$encoded" 2>&1) || rc=$?
     printf '%s\n' "$output" | sed '/^@@ATTACHMENT|/d'
 
     if ((rc != 0)); then
@@ -392,10 +405,14 @@ PS
         local decoded_path=""
         local attachment_key="${controller}:${attachment}"
 
-        controller="${controller//$''/}"
-        attachment="${attachment//$''/}"
-        state="${state//$''/}"
-        path_b64="${path_b64//$''/}"
+        controller="${controller//$'
+'/}"
+        attachment="${attachment//$'
+'/}"
+        state="${state//$'
+'/}"
+        path_b64="${path_b64//$'
+'/}"
         attachment_key="${controller}:${attachment}"
 
         if [[ -n "$path_b64" ]]; then
@@ -760,7 +777,7 @@ catch {
 PS
     )
 
-    output=$("$PS_EXE" -NoProfile -ExecutionPolicy Bypass -EncodedCommand "$encoded" 2>&1)
+    output=$(run_win32 "$PS_EXE" -NoProfile -ExecutionPolicy Bypass -EncodedCommand "$encoded" 2>&1)
     rc=$?
 
     printf '%s\n' "$output" | sed '/^@@ATTACHMENT|/d'
@@ -890,7 +907,7 @@ PS
     # Do not capture Windows PowerShell stdout in a Bash variable: Windows
     # interop output may contain NUL bytes. Keep stderr visible and trust the
     # process exit code for success/failure.
-    if "$PS_EXE" -NoProfile -ExecutionPolicy Bypass -EncodedCommand "$encoded" >/dev/null; then
+    if run_win32 "$PS_EXE" -NoProfile -ExecutionPolicy Bypass -EncodedCommand "$encoded" >/dev/null; then
         rc=0
     else
         rc=$?
@@ -922,7 +939,7 @@ detach_vhdx_from_wsl() {
     info "只對指定 VHDX 執行 wsl.exe --unmount；不會省略 DiskPath。"
     # wsl.exe may emit NUL-containing Windows interop output. Its stdout is
     # not needed; leave stderr visible and capture only the real exit status.
-    if "$wsl_exe" --unmount "$vhdx_path" >/dev/null; then
+    if run_win32 "$wsl_exe" --unmount "$vhdx_path" >/dev/null; then
         rc=0
     else
         rc=$?
@@ -1094,7 +1111,7 @@ PS
 
     # Do not capture Windows PowerShell stdout in Bash; preserve stderr and
     # use the process exit code as the deletion result.
-    if "$PS_EXE" -NoProfile -ExecutionPolicy Bypass -EncodedCommand "$encoded" >/dev/null; then
+    if run_win32 "$PS_EXE" -NoProfile -ExecutionPolicy Bypass -EncodedCommand "$encoded" >/dev/null; then
         printf '[PASS] VHDX Page83 身分再次確認、指定 VHDX 已刪除。\n'
         return 0
     else
