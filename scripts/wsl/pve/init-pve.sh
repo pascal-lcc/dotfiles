@@ -208,56 +208,109 @@ prompt_vlan_cidr() {
     local env_var="$2"
     local default_cidr="$3"
     local other_cidr="${4:-}"
-    local current="${!env_var:-$default_cidr}"
+    local current="${!env_var-$default_cidr}"
+    local norm_cur
+    norm_cur="$(printf '%s' "$current" | tr '[:upper:]' '[:lower:]' | xargs 2>/dev/null || printf '%s' "$current")"
+
+    if [ "$norm_cur" = "none" ]; then
+        echo ""
+        return 0
+    fi
 
     if [ "${PVE_NONINTERACTIVE:-0}" = "1" ] || [ ! -t 0 ] || [ ! -r /dev/tty ]; then
+        if [ -z "$current" ]; then
+            echo ""
+            return 0
+        fi
         if check_cidr_conflicts "$label" "$current" "$other_cidr" >/dev/null 2>&1; then
             echo "$current"
             return 0
         fi
-        echo "[!] 非互動模式下 $label ($current) 檢查未通過，仍沿用預設 $default_cidr。" >/dev/tty 2>/dev/null || true
+        echo "[!] 非互動模式下 $label ($current) 檢查未通過，改用預設 ${default_cidr}。" >/dev/tty 2>/dev/null || true
         echo "$default_cidr"
         return 0
     fi
 
     while true; do
-        local input=""
-        printf "[?] %s IP/CIDR [Enter=預設 %s, 例: 10.20.10.1/24]: " "$label" "$current" >/dev/tty
+        local input="" norm_in candidate=""
+        printf "[?] %s IP/CIDR [Enter=預設 %s, 輸入 none 跳過, 例: 10.20.10.1/24]: " "$label" "${current:-none}" >/dev/tty
         if ! IFS= read -r input </dev/tty; then
             echo "$default_cidr"
             return 0
         fi
-        local candidate="${input:-$current}"
+        norm_in="$(printf '%s' "$input" | tr '[:upper:]' '[:lower:]' | xargs 2>/dev/null || printf '%s' "$input")"
+        if [ "$norm_in" = "none" ]; then
+            echo ""
+            return 0
+        fi
+        candidate="${input:-$current}"
+        if [ -z "$candidate" ]; then
+            echo ""
+            return 0
+        fi
         if check_cidr_conflicts "$label" "$candidate" "$other_cidr" >/dev/null 2>&1; then
             echo "$candidate"
             return 0
         fi
         check_cidr_conflicts "$label" "$candidate" "$other_cidr" >/dev/tty 2>&1 || true
-        echo "[!] 輸入無效或衝突；直接按 Enter 可改回預設 ${default_cidr}（例: 10.20.10.1/24）。" >/dev/tty
+        echo "[!] 輸入無效或衝突；輸入 none 可跳過，或直接按 Enter 改回預設 ${default_cidr}。" >/dev/tty
         current="$default_cidr"
     done
 }
 
+build_vlan_nft_rule() {
+    local chain_name="$1"
+    local src_cidr="$2"
+    local peer_cidr="$3"
+    local excludes=("10.40.0.0/16" "192.168.0.0/24")
+    if [ -n "$peer_cidr" ]; then
+        excludes=("$peer_cidr" "${excludes[@]}")
+    fi
+    local joined
+    joined="$(IFS=', '; echo "${excludes[*]}")"
+    cat <<EOF
+        post-up nft 'add table ip pve_nat' 2>/dev/null || true
+        post-up nft 'add chain ip pve_nat ${chain_name} { type nat hook postrouting priority srcnat; }'
+        post-up nft 'add rule ip pve_nat ${chain_name} ip saddr ${src_cidr} ip daddr != { ${joined} } masquerade'
+        post-down nft 'delete chain ip pve_nat ${chain_name}' || true
+EOF
+}
+
 function setup_network() {
-    echo "[*] 設定 VLAN 網路參數（互動確認）："
+    echo "[*] 設定 VLAN 網路參數（支援 0–2 組，輸入 none 可跳過）："
     echo "    - 直接按 Enter ：沿用預設 (VLAN 10: 10.10.10.1/24, VLAN 20: 10.10.20.1/24)"
+    echo "    - 輸入 none    ：跳過該組 VLAN（0、1、2 組皆可）"
     echo "    - 輸入自訂網段 ：格式為 IPv4/prefix（例: 10.20.10.1/24、10.20.20.1/24）"
-    echo "    - 防呆檢查     ：會自動擋下格式錯誤、兩段重疊或與現有路由衝突的網段"
-    echo "    - 非互動/CI    ：可設 PVE_NONINTERACTIVE=1 或 PVE_VLAN10_CIDR / PVE_VLAN20_CIDR"
     local vlan10_cidr vlan20_cidr
     vlan10_cidr=$(prompt_vlan_cidr "VLAN 10 (vmbr1.10)" "PVE_VLAN10_CIDR" "10.10.10.1/24" "")
     vlan20_cidr=$(prompt_vlan_cidr "VLAN 20 (vmbr1.20)" "PVE_VLAN20_CIDR" "10.10.20.1/24" "$vlan10_cidr")
 
-    local p1 p2 ip1 prefix1 net1_ip n1 b1 ip2 prefix2 net2_ip n2 b2
-    p1=$(parse_cidr "$vlan10_cidr")
-    p2=$(parse_cidr "$vlan20_cidr")
-    read -r ip1 prefix1 net1_ip n1 b1 <<< "$p1"
-    read -r ip2 prefix2 net2_ip n2 b2 <<< "$p2"
+    local net1_cidr="" net2_cidr="" vids=""
+    local p1="" ip1="" prefix1="" net1_ip="" n1="" b1=""
+    local p2="" ip2="" prefix2="" net2_ip="" n2="" b2=""
 
-    echo "[+] 套用 VLAN 10: ${ip1}/${prefix1} (網段 ${net1_ip}/${prefix1})"
-    echo "[+] 套用 VLAN 20: ${ip2}/${prefix2} (網段 ${net2_ip}/${prefix2})"
+    if [ -n "$vlan10_cidr" ]; then
+        p1=$(parse_cidr "$vlan10_cidr")
+        read -r ip1 prefix1 net1_ip n1 b1 <<< "$p1"
+        net1_cidr="${net1_ip}/${prefix1}"
+        vids="${vids} 10"
+        echo "[+] 套用 VLAN 10: ${ip1}/${prefix1} (網段 ${net1_cidr})"
+    else
+        echo "[*] 跳過 VLAN 10 (vmbr1.10)"
+    fi
+
+    if [ -n "$vlan20_cidr" ]; then
+        p2=$(parse_cidr "$vlan20_cidr")
+        read -r ip2 prefix2 net2_ip n2 b2 <<< "$p2"
+        net2_cidr="${net2_ip}/${prefix2}"
+        vids="${vids} 20"
+        echo "[+] 套用 VLAN 20: ${ip2}/${prefix2} (網段 ${net2_cidr})"
+    else
+        echo "[*] 跳過 VLAN 20 (vmbr1.20)"
+    fi
+
     echo "[*] 寫入 /etc/network/interfaces 網路設定..."
-    tee /etc/network/interfaces >/dev/null <<EOF
+    cat > /etc/network/interfaces <<EOF
 auto lo
 iface lo inet loopback
 
@@ -267,25 +320,32 @@ iface vmbr1 inet manual
         bridge-stp off
         bridge-fd 0
         bridge-vlan-aware yes
-        bridge-vids 10 20
-#Internal VLAN Lab
-
-auto vmbr1.10
-iface vmbr1.10 inet static
-        address ${ip1}/${prefix1}
-        post-up nft 'add table ip pve_nat'
-        post-up nft 'add chain ip pve_nat vlan10 { type nat hook postrouting priority srcnat; }'
-        post-up nft 'add rule ip pve_nat vlan10 ip saddr ${net1_ip}/${prefix1} ip daddr != { ${net2_ip}/${prefix2}, 10.40.0.0/16, 192.168.0.0/24 } masquerade'
-        post-down nft 'delete chain ip pve_nat vlan10' || true
-
-auto vmbr1.20
-iface vmbr1.20 inet static
-        address ${ip2}/${prefix2}
-        post-up nft 'add table ip pve_nat'
-        post-up nft 'add chain ip pve_nat vlan20 { type nat hook postrouting priority srcnat; }'
-        post-up nft 'add rule ip pve_nat vlan20 ip saddr ${net2_ip}/${prefix2} ip daddr != { ${net1_ip}/${prefix1}, 10.40.0.0/16, 192.168.0.0/24 } masquerade'
-        post-down nft 'delete chain ip pve_nat vlan20' || true
 EOF
+    if [ -n "$vids" ]; then
+        printf '        bridge-vids%s
+' "$vids" >> /etc/network/interfaces
+    fi
+    echo "#Internal VLAN Lab" >> /etc/network/interfaces
+
+    if [ -n "$vlan10_cidr" ]; then
+        {
+            echo ""
+            echo "auto vmbr1.10"
+            echo "iface vmbr1.10 inet static"
+            echo "        address ${ip1}/${prefix1}"
+            build_vlan_nft_rule "vlan10" "$net1_cidr" "$net2_cidr"
+        } >> /etc/network/interfaces
+    fi
+
+    if [ -n "$vlan20_cidr" ]; then
+        {
+            echo ""
+            echo "auto vmbr1.20"
+            echo "iface vmbr1.20 inet static"
+            echo "        address ${ip2}/${prefix2}"
+            build_vlan_nft_rule "vlan20" "$net2_cidr" "$net1_cidr"
+        } >> /etc/network/interfaces
+    fi
 }
 
 function setup_pve_repositories() {

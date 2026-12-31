@@ -62,18 +62,6 @@ $targetDrive = Resolve-TargetDrive -RequestedDrive $InstallDrive -Label "PVE WSL
 $targetDir   = "$targetDrive\Wsl\disk"
 $pveInstDir  = "$targetDir\pve"
 $tarPath     = "$targetDir\pve_temp.tar"
-# --- 同步 apt_proxy.sh 進 WSL（若存在） ---
-$aptProxyCandidates = @(
-    (Join-Path $PSScriptRoot "apt_proxy.sh"),
-    (Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) "debian\apt_proxy.sh")
-)
-$aptProxyLocal = $aptProxyCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-if ($aptProxyLocal) {
-    $aptProxyBytes = [System.IO.File]::ReadAllBytes($aptProxyLocal)
-    $aptProxyText  = ([System.Text.Encoding]::UTF8.GetString($aptProxyBytes) -replace "`r`n", "`n")
-    $aptProxyB64   = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($aptProxyText))
-    wsl.exe -d $DistroName -u root -- bash -lc "echo '$aptProxyB64' | base64 -d > /root/apt_proxy.sh && chmod +x /root/apt_proxy.sh"
-}
 $shFullPath  = Join-Path $scriptDir "init-pve.sh"
 $updateScriptFullPath = Join-Path $scriptDir "Update-PveZfsWslKernel.ps1"
 if ($scriptDir -and -not (Test-Path -LiteralPath $updateScriptFullPath)) {
@@ -226,10 +214,12 @@ function Resolve-PveVlanCidr {
 
     while ($true) {
         $candidate = $current
+        if ($candidate.Trim().ToLowerInvariant() -eq 'none') { return $null }
         if (-not $IsUnattended -and [string]::IsNullOrWhiteSpace($InitialValue)) {
-            $ans = Read-Host "[?] $Label IP/CIDR [Enter=預設 $current, 例: 10.20.10.1/24]"
+            $ans = Read-Host "[?] $Label IP/CIDR [Enter=預設 $current, 輸入 none 跳過, 例: 10.20.10.1/24]"
             if (-not [string]::IsNullOrWhiteSpace($ans)) {
                 $candidate = $ans.Trim()
+                if ($candidate.ToLowerInvariant() -eq 'none') { return $null }
             }
         }
 
@@ -313,13 +303,15 @@ if ([string]::IsNullOrWhiteSpace($selectedNetMode)) {
 $hostCidrs = Get-PveHostCidrs
 $vlan10Obj = Resolve-PveVlanCidr -Label "VLAN 10 (vmbr1.10)" -InitialValue $Vlan10Cidr -DefaultCidr "10.10.10.1/24" -OtherParsed $null -HostCidrs $hostCidrs -IsUnattended ([bool]$Unattended)
 $vlan20Obj = Resolve-PveVlanCidr -Label "VLAN 20 (vmbr1.20)" -InitialValue $Vlan20Cidr -DefaultCidr "10.10.20.1/24" -OtherParsed $vlan10Obj -HostCidrs $hostCidrs -IsUnattended ([bool]$Unattended)
-$selectedVlan10 = $vlan10Obj.Raw
-$selectedVlan20 = $vlan20Obj.Raw
+$selectedVlan10 = if ($vlan10Obj) { $vlan10Obj.Raw } else { "" }
+$selectedVlan20 = if ($vlan20Obj) { $vlan20Obj.Raw } else { "" }
+$vlan10Disp = if ($selectedVlan10) { $selectedVlan10 } else { "(none / 已跳過)" }
+$vlan20Disp = if ($selectedVlan20) { $selectedVlan20 } else { "(none / 已跳過)" }
 
 Write-Host "[+] 已鎖定本次安裝參數（後續不中斷）：" -ForegroundColor Green
 Write-Host "    - WSL2 networkingMode : $selectedNetMode" -ForegroundColor Green
-Write-Host "    - VLAN 10 (vmbr1.10)  : $selectedVlan10" -ForegroundColor Green
-Write-Host "    - VLAN 20 (vmbr1.20)  : $selectedVlan20" -ForegroundColor Green
+Write-Host "    - VLAN 10 (vmbr1.10)  : $vlan10Disp" -ForegroundColor Green
+Write-Host "    - VLAN 20 (vmbr1.20)  : $vlan20Disp" -ForegroundColor Green
 if (-not $AptProxy -and -not $Unattended) {
     $inputProxy = Read-Host "是否設定 APT 快取代理？（例: http://<your-ip>:3142，直接按 Enter 略過使用官方源）"
     if (-not [string]::IsNullOrWhiteSpace($inputProxy)) {
@@ -327,13 +319,21 @@ if (-not $AptProxy -and -not $Unattended) {
     }
 }
 if (-not [string]::IsNullOrWhiteSpace($AptProxy)) {
-    $AptProxy = $AptProxy.Trim().TrimEnd('/')
-    if ($AptProxy -notmatch '^https?://') {
-        $AptProxy = "http://$AptProxy"
+    $rawProxy = $AptProxy.Trim().TrimEnd('/')
+    $scheme = "http"
+    $rest = $rawProxy
+    if ($rawProxy -match '^(https?)://(.*)$') {
+        $scheme = $Matches[1].ToLowerInvariant()
+        $rest   = $Matches[2]
+    } elseif ($rawProxy -match '^(https?):/?/?(.*)$') {
+        $scheme = $Matches[1].ToLowerInvariant()
+        $rest   = $Matches[2]
     }
-    if ($AptProxy -notmatch ':\d+$') {
-        $AptProxy = "${AptProxy}:3142"
+    $rest = $rest.TrimStart('/')
+    if ($rest -notmatch ':\d+$') {
+        $rest = "${rest}:3142"
     }
+    $AptProxy = "${scheme}://${rest}"
 }
 $envAptProxyLine = if ($AptProxy) { $AptProxy } else { "(官方源 / 直連)" }
 Write-Host "- APT Proxy           : $envAptProxyLine" -ForegroundColor Gray
@@ -450,6 +450,17 @@ if ($shouldRestoreToTrue -and (Test-Path $wslConfigPath)) {
 
 # 5. 執行 Linux 側的初始化腳本 (init-pve.sh)
 if (Test-Path $shFullPath) {
+    $aptProxyCandidates = @(
+        (Join-Path $PSScriptRoot "apt_proxy.sh"),
+        (Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) "debian\apt_proxy.sh")
+    )
+    $aptProxyLocal = $aptProxyCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if ($aptProxyLocal) {
+        $aptProxyBytes = [System.IO.File]::ReadAllBytes($aptProxyLocal)
+        $aptProxyText  = ([System.Text.Encoding]::UTF8.GetString($aptProxyBytes) -replace "`r`n", "`n")
+        $aptProxyB64   = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($aptProxyText))
+        wsl.exe -d $selectedHostname -u root -- bash -lc "printf '%s' '$aptProxyB64' | base64 -d > /root/apt_proxy.sh && chmod +x /root/apt_proxy.sh"
+    }
 # 讓 WSL 系統自己去算出正確的 Linux 掛載路徑
     $wslScriptPath = "/mnt/" + $shFullPath.Substring(0,1).ToLower() + $shFullPath.Substring(2).Replace('\', '/')
     Write-Host "script [$wslScriptPath]" -ForegroundColor Yellow
