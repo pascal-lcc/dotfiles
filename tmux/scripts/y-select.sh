@@ -19,6 +19,7 @@ if [ "$need_auto" -eq 1 ] || [ -z "$up" ]; then
         { a[NR] = $0 }
         END {
             s = 0
+            # Tier 1: 原有兩層 prompt (╰─ / )
             for (i = 1; i <= NR && i <= 15; i++) {
                 p = index(a[i], "╰─")
                 if (p > 0) {
@@ -35,13 +36,34 @@ if [ "$need_auto" -eq 1 ] || [ -z "$up" ]; then
                     break
                 }
             }
+            # Tier 2: light 版單行 prompt（command 與 prompt 同一行）
+            if (s == 0) {
+                for (i = 1; i <= NR && i <= 15; i++) {
+                    if (a[i] ~ /(❮zsh❯|❮bash❯)/ && a[i] ~ /([#$❯])[[:space:]]+[^[:space:]]/) {
+                        s = i - 1
+                        break
+                    }
+                }
+            }
+
             u = -1
+            # Tier 1: 原有 ╭─
             for (i = NR; i >= 1; i--) {
                 if (index(a[i], "╭─") > 0) {
                     u = NR - i + 1
                     break
                 }
             }
+            # Tier 2: light 版最後一個 prompt 行
+            if (u < 0) {
+                for (i = NR; i >= 1; i--) {
+                    if (a[i] ~ /(❮zsh❯|❮bash❯)/) {
+                        u = NR - i + 1
+                        break
+                    }
+                }
+            }
+            # Tier 3: 尾端空行 fallback
             if (u < 0) {
                 b = 0
                 for (i = NR; i >= 1; i--) {

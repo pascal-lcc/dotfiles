@@ -34,6 +34,11 @@ local function split_lines(text)
 end
 
 -- 依序比對 prompt 規則（之後補 pwsh 規則直接擴充這個函式）
+local function is_light_shell_prompt(line)
+    return line:find("❮zsh❯", 1, true) ~= nil
+        or line:find("❮bash❯", 1, true) ~= nil
+end
+
 local function compute_offsets(lines)
     local n = #lines
     if n == 0 then
@@ -44,7 +49,7 @@ local function compute_offsets(lines)
     local skip_reason = "default"
     local limit = math.min(n, 15)
 
-    -- 單趟由上往下掃：避免 zsh transient 只有  cmd 時被底部空 ╰─ 搶先命中
+    -- Tier 1: 原有兩層框線 / transient prompt（bash & zsh）
     for i = 1, limit do
         local line = lines[i]
         local _, pos_e = line:find("╰─", 1, true)
@@ -65,8 +70,22 @@ local function compute_offsets(lines)
         end
     end
 
+    -- Tier 2: light 版單行 prompt（bash / zsh 同行指令）
+    if skip_reason == "default" then
+        for i = 1, limit do
+            local line = lines[i]
+            if is_light_shell_prompt(line) and line:match("[%$#%%❯]%s+%S") then
+                skip = math.max(0, i - 1)
+                skip_reason = "light_prompt@" .. i
+                break
+            end
+        end
+    end
+
     local up = -1
     local up_reason = "default"
+
+    -- Tier 1: 原有 ╭─
     for i = n, 1, -1 do
         if lines[i]:find("╭─", 1, true) then
             up = n - i + 1
@@ -75,6 +94,18 @@ local function compute_offsets(lines)
         end
     end
 
+    -- Tier 2: light 版最後一個 bash/zsh prompt 行
+    if up < 0 then
+        for i = n, 1, -1 do
+            if is_light_shell_prompt(lines[i]) then
+                up = n - i + 1
+                up_reason = "light_prompt@" .. i
+                break
+            end
+        end
+    end
+
+    -- Tier 3: 尾端空行 fallback
     if up < 0 then
         local blank = 0
         for i = n, 1, -1 do
