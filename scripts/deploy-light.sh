@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-DOT_ROOT="${DOTFILES:-$HOME/.dotfiles}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DOT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 NVIM_LIGHT_DIR="${NVIM_LIGHT_DIR:-$CONFIG_HOME/nvim-light}"
 
@@ -67,14 +68,19 @@ install_nvim_light() {
     if ! need_cmd nvim; then
         local arch asset="nvim-linux-x86_64.tar.gz"
         [ "$(uname -m)" = "aarch64" ] && asset="nvim-linux-arm64.tar.gz"
-        local tmpdir
+        local tmpdir stage_dir
         tmpdir="$(mktemp -d)"
+        stage_dir="$tmpdir/nvim-stage"
         trap 'rm -rf "$tmpdir"' RETURN
-        echo "[*] 下載 Neovim tar.gz 至 /opt/nvim-light..."
+        mkdir -p "$stage_dir"
+        echo "[*] 下載 Neovim tar.gz 至暫存區..."
         curl -fsSL "https://github.com/neovim/neovim/releases/latest/download/${asset}" -o "$tmpdir/$asset"
+        tar -xzf "$tmpdir/$asset" -C "$stage_dir" --strip-components=1
+        run_root rm -rf /opt/nvim-light.next
+        run_root mkdir -p /opt/nvim-light.next
+        run_root cp -a "$stage_dir/." /opt/nvim-light.next/
         run_root rm -rf /opt/nvim-light
-        run_root mkdir -p /opt/nvim-light
-        run_root tar -xzf "$tmpdir/$asset" -C /opt/nvim-light --strip-components=1
+        run_root mv /opt/nvim-light.next /opt/nvim-light
         run_root ln -sf /opt/nvim-light/bin/nvim /usr/local/bin/nvim
     fi
 }
@@ -87,12 +93,12 @@ ensure_nvim_light_config() {
 
     mkdir -p "$NVIM_LIGHT_DIR"
     if [ ! -f "$NVIM_LIGHT_DIR/init.lua" ]; then
-        cat <<LUA > "$NVIM_LIGHT_DIR/init.lua"
+        cat <<EOF > "$NVIM_LIGHT_DIR/init.lua"
 -- Light Neovim config: no Mason, no packadd, fast startup
+local dot_root = vim.env.DOT_ROOT or "$DOT_ROOT"
 local candidates = {
-    "/mnt/dotfiles/config/nvim/lua",
-    "$DOT_ROOT/config/nvim/lua",
-    vim.fn.expand("~/.dotfiles/config/nvim/lua"),
+    dot_root .. "/config/nvim/lua",
+    vim.fn.expand(dot_root .. "/config/nvim/lua"),
 }
 
 for _, dir in ipairs(candidates) do
@@ -163,22 +169,20 @@ safe_req("lcc.mouseEv")
 safe_req("lcc.tokyonight_light", true)
 
 -- Optional modules (keep disabled at first, enable later when needed)
--- safe_req("lcc.wezterm", true)
+safe_req("lcc.wezterm", true)
 safe_req("lcc.sublime", true)
 -- 若 lcc.sublime/init.lua 沒自動 require 子模組，可視需要補上：
 -- safe_req("lcc.sublime.keys")
--- safe_req("lcc.sublime.paste")
-LUA
+safe_req("lcc.sublime.paste")
+EOF
     fi
     safe_link "$NVIM_LIGHT_DIR" "$CONFIG_HOME/nvim"
 }
 
 ensure_local_shell_prompts() {
-    local zsh_local="$HOME/.zshrc_local"
-    local bash_local="$HOME/.bashrc_local"
 
-    if [ ! -f "$zsh_local" ]; then
-        cat <<'EOF' > "$zsh_local"
+    if [ ! -f "$HOME/.zshrc_local" ]; then
+        cat <<'EOF' > "$HOME/.zshrc_local"
 # --- Light Zsh fallback (no starship / no external plugins) ---
 autoload -Uz compinit && compinit -C
 zstyle ':completion:*' menu select
@@ -187,6 +191,7 @@ zstyle ':completion:*' matcher-list 'm:{a-zA-Z}={A-Za-z}'
 if ! command -v starship >/dev/null 2>&1; then
     setopt prompt_subst
     PROMPT='%F{#e0d9b8}%n%f %F{#e0d9b8} %~%f %F{#e0af68}❮%f%F{#7dcfff}zsh%f%F{#e0af68}❯%f %# '
+fi
 
 # --- eza-like ls fallback (no external deps) ---
 if command -v eza >/dev/null 2>&1; then
@@ -204,16 +209,17 @@ else
 fi
 fi
 EOF
-        echo "[+] Created $zsh_local"
+        echo "[+] Created $HOME/.zshrc_local"
     else
-        echo "[=] Exists: $zsh_local"
+        echo "[=] Exists: $HOME/.zshrc_local"
     fi
 
-    if [ ! -f "$bash_local" ]; then
-        cat <<'EOF' > "$bash_local"
+    if [ ! -f "$HOME/.bashrc_local" ]; then
+        cat <<'EOF' > "$HOME/.bashrc_local"
 # --- Light Bash fallback ---
 if ! command -v starship >/dev/null 2>&1; then
     PS1='\[\e[38;2;224;217;184m\]\u\[\e[0m\] \[\e[38;2;224;217;184m\] \w\[\e[0m\] \[\e[38;2;224;175;104m\]❮\[\e[0m\]\[\e[38;2;125;207;255m\]bash\[\e[0m\]\[\e[38;2;224;175;104m\]❯\[\e[0m\] \$ '
+fi
 
 # --- eza-like ls fallback (no external deps) ---
 if command -v eza >/dev/null 2>&1; then
@@ -231,14 +237,23 @@ else
 fi
 fi
 EOF
-        echo "[+] Created $bash_local"
+        echo "[+] Created $HOME/.bashrc_local"
     else
-        echo "[=] Exists: $bash_local"
+        echo "[=] Exists: $HOME/.bashrc_local"
     fi
 }
 
 ensure_bashrc_local_sourced() {
     local bashrc_target="$HOME/.bashrc"
+    if [ -L "$bashrc_target" ]; then
+        local resolved repo_resolved
+        resolved="$(readlink -f "$bashrc_target" 2>/dev/null || true)"
+        repo_resolved="$(readlink -f "$DOT_ROOT" 2>/dev/null || true)"
+        if [ -n "$resolved" ] && [ -n "$repo_resolved" ] && [[ "$resolved" == "$repo_resolved"/* ]]; then
+            echo "[=] $bashrc_target 為 dotfiles 連結，略過附加修改"
+            return 0
+        fi
+    fi
     if [ -e "$bashrc_target" ] && ! grep -q 'bashrc_local' "$bashrc_target" 2>/dev/null; then
         if [ -L "$bashrc_target" ] && [ ! -w "$(readlink -f "$bashrc_target" 2>/dev/null || echo /dev/null)" ]; then
             echo "[!] $bashrc_target 為唯讀連結且未包含 bashrc_local，略過寫入"
@@ -258,6 +273,15 @@ ensure_zshrc_entry() {
 
     if [ -L "$zshrc_dst" ] && [ ! -e "$zshrc_dst" ]; then
         rm -f "$zshrc_dst"
+    fi
+    if [ -L "$zshrc_dst" ]; then
+        local resolved repo_resolved
+        resolved="$(readlink -f "$zshrc_dst" 2>/dev/null || true)"
+        repo_resolved="$(readlink -f "$DOT_ROOT" 2>/dev/null || true)"
+        if [ -n "$resolved" ] && [ -n "$repo_resolved" ] && [[ "$resolved" == "$repo_resolved"/* ]]; then
+            echo "[=] $zshrc_dst 為 dotfiles 連結，略過附加修改"
+            return 0
+        fi
     fi
 
     if [ ! -e "$zshrc_dst" ]; then
@@ -281,6 +305,71 @@ EOF
 }
 
 
+is_repo_symlink() {
+    local target="$1"
+    [ -L "$target" ] || return 1
+    local resolved repo_resolved
+    resolved="$(readlink -f "$target" 2>/dev/null || true)"
+    repo_resolved="$(readlink -f "$DOT_ROOT" 2>/dev/null || true)"
+    [ -n "$resolved" ] && [ -n "$repo_resolved" ] && [[ "$resolved" == "$repo_resolved"/* ]]
+}
+
+ensure_local_git_config() {
+    local git_local="$HOME/.gitconfig.local"
+    local git_shared="$HOME/.gitconfig.shared"
+    local git_dst="$HOME/.gitconfig"
+
+    if [ -e "$DOT_ROOT/git/.gitconfig.shared" ]; then
+        if [ -f "$git_shared" ] && [ ! -L "$git_shared" ]; then
+            mv "$git_shared" "${git_shared}.generated.$(date +%Y%m%d%H%M%S)"
+        fi
+        safe_link "$DOT_ROOT/git/.gitconfig.shared" "$git_shared"
+    elif [ ! -e "$git_shared" ]; then
+        echo "[-] 找不到 $DOT_ROOT/git/.gitconfig.shared，略過建立 $git_shared"
+    fi
+
+    if [ ! -f "$git_local" ]; then
+        cat <<'EOF' > "$git_local"
+# Local Git overrides (machine-specific; safe when empty)
+# Enable delta only on machines that have it installed:
+# [core]
+#     pager = delta
+# [interactive]
+#     diffFilter = delta --color-only
+EOF
+        echo "[+] Created $git_local"
+    else
+        echo "[=] Exists: $git_local"
+    fi
+
+    if is_repo_symlink "$git_dst"; then
+        echo "[=] $git_dst 為 dotfiles 連結，略過附加 [include]（請確認 repo 內已包含 .gitconfig.local）"
+    elif [ -e "$git_dst" ] && ! grep -q 'gitconfig\.local' "$git_dst" 2>/dev/null; then
+        cat <<'EOF' >> "$git_dst"
+
+[include]
+    path = ~/.gitconfig.shared
+    path = ~/.gitconfig.local
+EOF
+        echo "[+] Appended [include] to $git_dst"
+    fi
+
+    if need_cmd git; then
+        local configured_pager local_pager
+        configured_pager="$(git config --file "$git_dst" --get core.pager 2>/dev/null || true)"
+        local_pager="$(git config --file "$git_local" --get core.pager 2>/dev/null || true)"
+        if [ "$configured_pager" = "delta" ] && ! need_cmd delta; then
+            if [ -z "$local_pager" ]; then
+                git config --file "$git_local" core.pager cat
+                git config --file "$git_local" interactive.diffFilter cat
+                echo "[+] 未安裝 delta，已在 $git_local 設定 core.pager=cat 與 diffFilter=cat"
+            else
+                echo "[!] 偵測到 core.pager=delta 且未安裝 delta（$git_local 已有 core.pager=$local_pager）"
+            fi
+        fi
+    fi
+}
+
 link_core() {
     safe_link "$DOT_ROOT/core/.bashrc" "$HOME/.bashrc"
     safe_link "$DOT_ROOT/core/.profile" "$HOME/.profile"
@@ -292,12 +381,14 @@ link_core() {
 }
 
 main() {
+    export DOT_ROOT
     install_light_pkgs
     install_nvim_light
     link_core
     ensure_local_shell_prompts
     ensure_bashrc_local_sourced
     ensure_zshrc_entry
+    ensure_local_git_config
     echo "[+] deploy-light.sh 完成"
 }
 
